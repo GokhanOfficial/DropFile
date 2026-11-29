@@ -1,4 +1,7 @@
-FROM node:alpine
+FROM node:26-alpine
+
+# Upgrade Alpine system packages (zlib, openssl, musl, etc.) to patched versions
+RUN apk upgrade --no-cache
 
 # Set the working directory inside the container
 WORKDIR /usr/src/app
@@ -8,7 +11,7 @@ COPY package.json ./
 COPY package-lock.json ./
 
 # Install production dependencies
-RUN npm install --production
+RUN npm ci --omit=dev
 
 # Copy the server configuration and the static public assets
 COPY server.js ./
