@@ -9,3 +9,10 @@ services:
     restart: always
     volumes:
       - ./data:/usr/src/app/data
+    networks:
+      - default
+      - traefik-proxy
+
+networks:
+  traefik-proxy:
+    external: true
