@@ -1,0 +1,39 @@
+name: dependabot-automerge
+
+# Dependabot PR'ı, PR'daki bütün kontroller (image derlemesi) başarılıysa birleştirilir ve image yeniden
+# derlenir. Major sürüm güncellemeleri Dependabot'ta kapalı; güvenlik PR'ları da aynı testlerden geçmek zorunda.
+# GITHUB_TOKEN ile yapılan birleştirme push tetiklemediği için image workflow'u elle başlatılır.
+on:
+  workflow_run:
+    workflows: ["image"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  checks: read
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${ secrets.GITHUB_TOKEN }
+          REPO: ${ github.repository }
+          SHA: ${ github.event.workflow_run.head_sha }
+          BRANCH: ${ github.event.workflow_run.head_branch }
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json number,headRefOid,author \
+               --jq '.[] | select(.author.login == "app/dependabot" or .author.login == "dependabot[bot]") | select(.headRefOid == env.SHA) | .number' | head -1)
+          if [ -z "$pr" ]; then echo "Açık ve güncel Dependabot PR'ı yok (zaten birleşmiş olabilir)."; exit 0; fi
+          kalan=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+                  --jq '[.check_runs[] | select(.name != "merge") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral"))] | length')
+          if [ "$kalan" != "0" ]; then echo "Bitmemiş veya başarısız $kalan kontrol var; sonraki tamamlanmada tekrar denenecek."; exit 0; fi
+          gh pr merge "$pr" -R "$REPO" --squash --delete-branch
+          gh workflow run image.yml -R "$REPO" --ref main
