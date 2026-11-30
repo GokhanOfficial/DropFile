@@ -23,10 +23,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - env:
-          GH_TOKEN: ${ secrets.GITHUB_TOKEN }
-          REPO: ${ github.repository }
-          SHA: ${ github.event.workflow_run.head_sha }
-          BRANCH: ${ github.event.workflow_run.head_branch }
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           pr=$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json number,headRefOid,author \
