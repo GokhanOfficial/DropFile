@@ -69,3 +69,25 @@ node server.js
 ## Yasal Uyarı / Bilgilendirme
 
 Bu proje yüklenen dosyaları şifreli olarak [tmpfiles.org](https://tmpfiles.org) genel hizmeti üzerinde geçici olarak barındırır. Kişisel ve hassas verileri yüklemeden önce bu durumu ve ilgili platformun kullanım koşullarını göz önünde bulundurunuz.
+
+<!-- image-dagitim -->
+## Sunucuda çalıştırma: hazır image, sunucuda derleme yok
+
+Bu proje sunucuda **derlenmez**. GitHub Actions (`.github/workflows/image.yml`) `main`'e her push'ta image'ı
+derler, haftada bir önbelleksiz yeniden derler (taban image ve işletim sistemi paketleri tazelenir) ve GHCR'a basar:
+
+- `ghcr.io/gokhanofficial/dropfile:latest`
+
+Sunucu bunu git dışı bir `docker-compose.override.yml` ile çeker; bu dosya `build`'i kapatır:
+
+```yaml
+services:
+  dropfile:
+    build: !reset null
+    image: ghcr.io/gokhanofficial/dropfile:latest
+```
+
+Sistem genelindeki Watchtower (`/root/projects/watchtower`) her gün 05:00'te yeni image'ı çekip container'ı
+yeniler. Hemen yayına almak için: `main`'e birleştir, `image` workflow'unun bitmesini bekle, sonra
+`docker compose pull && docker compose up -d --no-build`. Sunucuda `docker compose up --build` çalıştırma.
+Dependabot haftalık minor/patch PR'ları açar; bütün kontroller geçerse otomatik birleştirilir.
