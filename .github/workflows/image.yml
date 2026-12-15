@@ -3,13 +3,14 @@ name: image
 # Image GitHub'da derlenir ve GHCR registry'sine basılır; sunucu derlemez, sistem Watchtower'ı çeker.
 # - main'e her push: yeni image (latest + sha etiketi)
 # - pull request (Dependabot dahil): yalnız derleme denemesi, push yok
-# - haftalık: önbelleksiz yeniden derleme, taban image ve işletim sistemi paketleri tazelenir
+# - aylık: önbelleksiz yeniden derleme, taban image ve işletim sistemi paketleri tazelenir
 on:
   push:
+    paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
     branches: [main]
   pull_request:
   schedule:
-    - cron: "0 1 * * 1"   # Pazartesi 04:00 (TR)
+    - cron: "0 1 1 * *"   # Ayın 1'i 04:00 (TR)
   workflow_dispatch:
 
 permissions:
