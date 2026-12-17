@@ -1,6 +1,6 @@
 document.addEventListener('DOMContentLoaded', () => {
     // Initialize Lucide Icons
-    lucide.createIcons();
+    refreshIcons();
 
     // DOM Elements
     const dropZone = document.getElementById('drop-zone');
@@ -22,7 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const expireNotice = document.getElementById('expire-notice');
     const resultsList = document.getElementById('results-list');
-    const qrSection = document.getElementById('qr-section');
+    const resultsLayout = document.querySelector('.results-layout');
     const copyAllBtn = document.getElementById('copy-all-btn');
     const resetBtn = document.getElementById('reset-btn');
     const qrCanvas = document.getElementById('qr-code');
@@ -35,8 +35,14 @@ document.addEventListener('DOMContentLoaded', () => {
     let uploadIndex = 0;         // index of currently uploading file
     let results = [];            // completed uploads: {name, size, directUrl, previewUrl}
     let currentXHR = null;
-    let uploadStartTime = 0;
-    let cancelled = false;
+    let retryTimer;
+    let activeStep = uploadStep;
+
+    function refreshIcons() {
+        if (window.lucide && typeof window.lucide.createIcons === 'function') {
+            window.lucide.createIcons();
+        }
+    }
 
     /* ==========================================================================
        TOAST NOTIFICATIONS
@@ -49,7 +55,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const iconName = type === 'success' ? 'check-circle' : 'alert-circle';
         toast.innerHTML = `<i data-lucide="${iconName}"></i><span>${escapeHtml(message)}</span>`;
         container.appendChild(toast);
-        lucide.createIcons();
+        refreshIcons();
         setTimeout(() => {
             toast.classList.add('toast-out');
             setTimeout(() => toast.remove(), 200);
@@ -113,6 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
        FILE VALIDATION AND UPLOAD LIFE CYCLE
        ========================================================================== */
     function handleFilesSelection(fileList) {
+        if (activeStep !== uploadStep) return;
         const files = Array.from(fileList);
         if (files.length === 0) return;
 
@@ -137,7 +144,6 @@ document.addEventListener('DOMContentLoaded', () => {
         uploadQueue = valid;
         uploadIndex = 0;
         results = [];
-        cancelled = false;
 
         const expireSeconds = expireSelect.value;
         const expireLabel = expireSelect.options[expireSelect.selectedIndex].text;
@@ -146,7 +152,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function startNextUpload(expireSeconds, expireLabel) {
-        if (cancelled) return;
         if (uploadIndex >= uploadQueue.length) {
             // All done
             handleBatchComplete(expireLabel);
@@ -157,7 +162,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Step transition on first file
         if (uploadIndex === 0) {
-            switchStep(uploadStep, progressStep);
+            showStep(progressStep);
         }
 
         // Counter (e.g. "2 / 5 dosya")
@@ -174,94 +179,87 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Prepare File Data
         const formData = new FormData();
-        formData.append('file', file);
         if (expireSeconds) {
             formData.append('expire', expireSeconds);
         }
+        formData.append('file', file);
 
         // Initialize XHR for progress tracking
-        currentXHR = new XMLHttpRequest();
-        uploadStartTime = Date.now();
+        const xhr = new XMLHttpRequest();
+        currentXHR = xhr;
+        const uploadStartTime = Date.now();
+        const processingMessage = 'Şifreleniyor ve işleniyor...';
 
         // Track Upload Progress
-        currentXHR.upload.addEventListener('progress', (e) => {
-            if (e.lengthComputable) {
-                const percentComplete = Math.round((e.loaded / e.total) * 100);
+        xhr.upload.addEventListener('progress', (e) => {
+            if (currentXHR !== xhr) return;
+            if (e.lengthComputable && e.total > 0) {
+                const percentComplete = Math.min(100, Math.round((e.loaded / e.total) * 100));
                 progressBarFill.style.width = percentComplete + '%';
                 progressPercent.textContent = percentComplete + '%';
 
+                if (percentComplete >= 100) {
+                    progressSpeed.textContent = processingMessage;
+                    return;
+                }
+
                 const timeElapsed = (Date.now() - uploadStartTime) / 1000;
-                if (timeElapsed > 0.1) {
+                if (timeElapsed > 0.1 && e.loaded > 0) {
                     const bytesPerSecond = e.loaded / timeElapsed;
                     const speedText = formatBytes(bytesPerSecond) + '/s';
                     const remainingBytes = e.total - e.loaded;
                     const remainingSeconds = Math.round(remainingBytes / bytesPerSecond);
-                    let etaText = '';
-                    if (percentComplete < 100) {
-                        etaText = remainingSeconds > 0 ? ` (${remainingSeconds}sn kaldı)` : ' (Hesaplanıyor...)';
-                    }
+                    const etaText = remainingSeconds > 0 ? ` (${remainingSeconds}sn kaldı)` : ' (Hesaplanıyor...)';
                     progressSpeed.textContent = speedText + etaText;
                 }
             }
         });
+        xhr.upload.addEventListener('load', () => {
+            if (currentXHR !== xhr) return;
+            progressBarFill.style.width = '100%';
+            progressPercent.textContent = '100%';
+            progressSpeed.textContent = processingMessage;
+        });
 
-        const fileRef = file;
-        currentXHR.onload = function() {
-            if (currentXHR.status >= 200 && currentXHR.status < 300) {
-                try {
-                    const response = JSON.parse(currentXHR.responseText);
-                    if (response.status === 'success' && response.data && response.data.directUrl) {
-                        results.push({
-                            name: fileRef.name,
-                            size: fileRef.size,
-                            directUrl: response.data.directUrl,
-                            previewUrl: response.data.previewUrl
-                        });
-                        uploadIndex++;
-                        currentXHR = null;
-                        startNextUpload(expireSeconds, expireLabel);
-                    } else {
-                        const message = response.message || 'Sunucudan geçersiz yanıt alındı.';
-                        handleUploadError(message, fileRef);
-                    }
-                } catch (e) {
-                    handleUploadError('Sunucu yanıtı çözümlenemedi.', fileRef);
-                }
+        const failUpload = (message) => {
+            if (currentXHR !== xhr) return;
+            showToast(`"${file.name}" yüklenemedi: ${message}`, 'error');
+            uploadIndex++;
+            currentXHR = null;
+            retryTimer = setTimeout(() => {
+                retryTimer = undefined;
+                startNextUpload(expireSeconds, expireLabel);
+            }, 300);
+        };
+
+        xhr.onload = () => {
+            if (currentXHR !== xhr) return;
+            const response = xhr.response;
+            const message = typeof response?.message === 'string' ? response.message : '';
+
+            if (xhr.status < 200 || xhr.status >= 300) {
+                failUpload(message || `Sunucu hatası: ${xhr.status}`);
+            } else if (response?.status === 'success' && response.data?.directUrl) {
+                results.push({
+                    name: file.name,
+                    size: file.size,
+                    directUrl: response.data.directUrl,
+                    previewUrl: response.data.previewUrl
+                });
+                uploadIndex++;
+                currentXHR = null;
+                startNextUpload(expireSeconds, expireLabel);
             } else {
-                let message = `Sunucu hatası: ${currentXHR.status}`;
-                try {
-                    const parsed = JSON.parse(currentXHR.responseText);
-                    if (parsed.message) message = parsed.message;
-                } catch (_) {}
-                handleUploadError(message, fileRef);
+                failUpload(message || 'Sunucudan geçersiz yanıt alındı.');
             }
         };
 
-        currentXHR.onerror = function() {
-            handleUploadError('Ağ bağlantı hatası oluştu.', fileRef);
-        };
-
-        currentXHR.onabort = function() {
-            console.log('Upload aborted by user');
-        };
+        xhr.onerror = () => failUpload('Ağ bağlantı hatası oluştu.');
 
         // Open and send to local server (encrypts file server-side)
-        currentXHR.open('POST', '/api/upload');
-        currentXHR.send(formData);
-    }
-
-    // A single file failed: notify, skip it, continue with the rest.
-    function handleUploadError(errorMessage, file) {
-        showToast(`"${file.name}" yüklenemedi: ${errorMessage}`, 'error');
-        uploadIndex++;
-        currentXHR = null;
-        // Continue batch if not cancelled
-        if (!cancelled) {
-            const expireSeconds = expireSelect.value;
-            const expireLabel = expireSelect.options[expireSelect.selectedIndex].text;
-            // small delay so the toast is readable before next file flips the UI
-            setTimeout(() => startNextUpload(expireSeconds, expireLabel), 300);
-        }
+        xhr.open('POST', '/api/upload');
+        xhr.responseType = 'json';
+        xhr.send(formData);
     }
 
     function handleBatchComplete(expireLabel) {
@@ -271,7 +269,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
         renderResults(expireLabel);
-        switchStep(progressStep, successStep);
+        showStep(successStep);
     }
 
     /* ==========================================================================
@@ -281,12 +279,12 @@ document.addEventListener('DOMContentLoaded', () => {
         // Expire notice
         expireNotice.innerHTML = `
             <i class="clock-icon" data-lucide="clock" style="width: 14px; height: 14px; display: inline; vertical-align: middle; margin-right: 4px;"></i>
-            Dosyalarınız <strong>${escapeHtml(expireLabel)}</strong> süresince şifreli şekilde saklanacaktır.
+            Bağlantılarınız <strong>${escapeHtml(expireLabel)}</strong> boyunca geçerlidir.
         `;
 
         // Build a card per uploaded file
         resultsList.innerHTML = '';
-        results.forEach((r, i) => {
+        results.forEach(r => {
             const card = document.createElement('div');
             card.className = 'result-card';
             card.innerHTML = `
@@ -301,7 +299,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     </label>
                     <div class="input-copy-group">
                         <input type="text" readonly value="${escapeHtml(r.directUrl)}" />
-                        <button class="btn btn-copy" data-copy="${escapeHtml(r.directUrl)}">
+                        <button type="button" class="btn btn-copy" data-copy="${escapeHtml(r.directUrl)}">
                             <i data-lucide="copy" class="btn-copy-icon"></i> Kopyala
                         </button>
                     </div>
@@ -312,7 +310,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     </label>
                     <div class="input-copy-group">
                         <input type="text" readonly value="${escapeHtml(r.previewUrl)}" />
-                        <button class="btn btn-copy" data-copy="${escapeHtml(r.previewUrl)}">
+                        <button type="button" class="btn btn-copy" data-copy="${escapeHtml(r.previewUrl)}">
                             <i data-lucide="copy" class="btn-copy-icon"></i> Kopyala
                         </button>
                     </div>
@@ -323,47 +321,57 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // QR only makes sense for a single file
         if (results.length === 1) {
-            qrSection.style.display = '';
-            document.querySelector('.results-layout').classList.remove('no-qr');
             generateQRCode(results[0].directUrl);
         } else {
-            qrSection.style.display = 'none';
-            document.querySelector('.results-layout').classList.add('no-qr');
+            resultsLayout.classList.add('no-qr');
         }
 
         // "Copy all" only useful with multiple files
         copyAllBtn.style.display = results.length > 1 ? '' : 'none';
 
-        lucide.createIcons();
+        refreshIcons();
         bindCopyButtons();
     }
 
     /* ==========================================================================
        COPY TO CLIPBOARD
        ========================================================================== */
-    function copyText(text) {
+    async function copyText(text) {
         // navigator.clipboard requires a secure context (HTTPS/localhost).
         // Fall back to execCommand for LAN/HTTP deployments.
         if (navigator.clipboard && navigator.clipboard.writeText) {
             return navigator.clipboard.writeText(text);
         }
+        const focusedElement = document.activeElement;
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.readOnly = true;
+        textarea.style.cssText = 'position: fixed; top: 0; left: -9999px; opacity: 0; pointer-events: none;';
+        document.body.appendChild(textarea);
         try {
-            const ok = document.execCommand('copy');
-            return ok ? Promise.resolve() : Promise.reject(new Error('execCommand failed'));
-        } catch (e) {
-            return Promise.reject(e);
+            textarea.select();
+            textarea.setSelectionRange(0, text.length);
+            if (!document.execCommand('copy')) throw new Error('Kopyalama başarısız oldu.');
+        } finally {
+            textarea.remove();
+            focusedElement?.focus({ preventScroll: true });
         }
     }
 
     function showCopiedUI(button) {
-        const originalHTML = button.innerHTML;
+        if (button.dataset.originalHtml === undefined) {
+            button.dataset.originalHtml = button.innerHTML;
+        }
+        clearTimeout(button._copyTimer);
         button.classList.add('copied');
         button.innerHTML = '<i data-lucide="check" class="btn-copy-icon"></i> Kopyalandı!';
-        lucide.createIcons();
-        setTimeout(() => {
+        refreshIcons();
+        button._copyTimer = setTimeout(() => {
             button.classList.remove('copied');
-            button.innerHTML = originalHTML;
-            lucide.createIcons();
+            button.innerHTML = button.dataset.originalHtml;
+            delete button.dataset.originalHtml;
+            delete button._copyTimer;
+            refreshIcons();
         }, 2000);
     }
 
@@ -379,11 +387,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 const text = button.getAttribute('data-copy');
                 if (!text) return;
                 const input = button.parentElement.querySelector('input');
-                if (input) selectInputText(input);
-
                 copyText(text)
                     .then(() => showCopiedUI(button))
-                    .catch(() => showToast('Kopyalama başarısız oldu. Linki elle seçip kopyalayın.', 'error'));
+                    .catch(() => {
+                        if (input) selectInputText(input);
+                        showToast('Kopyalama başarısız oldu. Linki elle seçip kopyalayın.', 'error');
+                    });
             });
         });
     }
@@ -403,23 +412,18 @@ document.addEventListener('DOMContentLoaded', () => {
        CANCEL & RESET
        ========================================================================== */
     cancelBtn.addEventListener('click', () => {
-        cancelled = true;
-        if (currentXHR) {
-            currentXHR.abort();
-            currentXHR = null;
-        }
-        showToast('Yükleme iptal edildi.', 'error');
         resetApp();
+        showToast('Yükleme iptal edildi.', 'error');
     });
 
     resetBtn.addEventListener('click', resetApp);
 
     function resetApp() {
-        cancelled = true;
-        if (currentXHR) {
-            currentXHR.abort();
-            currentXHR = null;
-        }
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+        const xhr = currentXHR;
+        currentXHR = null;
+        xhr?.abort();
         // Clear state
         uploadQueue = [];
         uploadIndex = 0;
@@ -432,27 +436,31 @@ document.addEventListener('DOMContentLoaded', () => {
         progressSpeed.textContent = '';
 
         // Reset steps (single clean transition back to upload step)
-        switchStep(progressStep, uploadStep);
-        switchStep(successStep, uploadStep);
+        showStep(uploadStep);
     }
 
     // Handle smooth step toggles
-    function switchStep(fromStep, toStep) {
-        fromStep.classList.remove('active');
-        setTimeout(() => {
-            fromStep.style.display = 'none';
-            toStep.style.display = 'block';
-            // Force redraw for CSS transition
-            toStep.offsetHeight;
-            toStep.classList.add('active');
-        }, 150);
+    function showStep(targetStep) {
+        if (activeStep === targetStep) return;
+        activeStep.classList.remove('active');
+        activeStep.style.display = '';
+        targetStep.style.display = 'block';
+        // Establish the starting opacity before the CSS transition.
+        targetStep.offsetHeight;
+        targetStep.classList.add('active');
+        activeStep = targetStep;
     }
 
     /* ==========================================================================
        QR CODE GENERATOR
        ========================================================================== */
     function generateQRCode(text) {
-        const qr = new QRious({
+        if (typeof QRious !== 'function') {
+            resultsLayout.classList.add('no-qr');
+            return;
+        }
+        resultsLayout.classList.remove('no-qr');
+        new QRious({
             element: qrCanvas,
             value: text,
             size: 280, // High-res canvas scale (CSS scales it to 140px)
@@ -466,11 +474,11 @@ document.addEventListener('DOMContentLoaded', () => {
        HELPER FUNCTIONS
        ========================================================================== */
     function formatBytes(bytes, decimals = 2) {
-        if (bytes === 0) return '0 Bytes';
+        if (!Number.isFinite(bytes) || bytes <= 0) return '0 Bytes';
         const k = 1024;
-        const dm = decimals < 0 ? 0 : decimals;
-        const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        const dm = Math.max(0, Math.min(100, decimals));
+        const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB'];
+        const i = Math.max(0, Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k))));
         return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
     }
 });

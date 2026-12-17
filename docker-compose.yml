@@ -1,11 +1,16 @@
-version: '3.8'
-
 services:
   dropfile:
     build: .
     container_name: dropfile-app
     ports:
-      - "9392:9392"
+      - "127.0.0.1:9392:9392"
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY: "true"
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 100
+    security_opt: ["no-new-privileges:true"]
     restart: always
     volumes:
       - ./data:/usr/src/app/data

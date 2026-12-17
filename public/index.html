@@ -4,25 +4,25 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DropFile | Güvenli ve Geçici Dosya Paylaşımı</title>
-    <meta name="description" content="DropFile — dosyalarınızı geçici, hızlı ve sunucu tarafında AES-256-GCM ile şifreleyerek paylaşın. 1-48 saatlik otomatik silinme süresi.">
+    <meta name="description" content="DropFile — dosyalarınızı sunucuda ChaCha20-Poly1305 ile akış halinde şifreleyerek paylaşın. Bağlantılar 1-48 saat geçerlidir.">
     <!-- Open Graph / Social -->
     <meta property="og:title" content="DropFile | Güvenli ve Geçici Dosya Paylaşımı">
-    <meta property="og:description" content="Dosyalarınızı geçici ve uçtan uca şifreli şekilde paylaşın.">
+    <meta property="og:description" content="Dosyalarınızı geçici ve sunucu tarafında şifreli şekilde paylaşın.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="{{OG_URL}}">
     <meta property="og:image" content="{{OG_IMAGE}}">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="DropFile | Güvenli ve Geçici Dosya Paylaşımı">
-    <meta name="twitter:description" content="Dosyalarınızı geçici ve uçtan uca şifreli şekilde paylaşın.">
+    <meta name="twitter:description" content="Dosyalarınızı geçici ve sunucu tarafında şifreli şekilde paylaşın.">
     <meta name="twitter:image" content="{{OG_IMAGE}}">
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@1.21.0" crossorigin="anonymous"></script>
+    <script src="https://unpkg.com/lucide@1.21.0/dist/umd/lucide.min.js" integrity="sha384-xphWpUp6pRlNpM8BxCtyoW96oteA0kPxUX0VP6V32gICuE4ViDFBfaoyj5BS7M4w" crossorigin="anonymous"></script>
     <!-- QRious for QR Code generation -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js" integrity="sha384-Dr98ddmUw2QkdCarNQ+OL7xLty7cSxgR0T7v1tq4UErS/qLV0132sBYTolRAFuOV" crossorigin="anonymous"></script>
     <!-- CSS Stylesheet -->
     <link rel="stylesheet" href="css/style.css">
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -71,7 +71,7 @@
                         </div>
                         <h3>Dosyalarınızı sürükleyin veya seçin</h3>
                         <p class="support-text">Maksimum dosya boyutu: <strong>100 MB</strong> · Birden fazla dosya seçebilirsiniz</p>
-                        <button class="btn btn-primary btn-select" id="select-btn">
+                        <button type="button" class="btn btn-primary btn-select" id="select-btn">
                             <i data-lucide="folder-open"></i> Dosya Seç
                         </button>
                     </div>
@@ -79,7 +79,7 @@
 
                 <p class="security-note">
                     <i data-lucide="lock" style="width: 14px; height: 14px; vertical-align: middle; margin-right: 4px;"></i>
-                    Dosyalar sunucuda AES-256-GCM ile şifrelenir; yalnızca şifreli kopya saklanır.
+                    Dosyalar sunucuda ChaCha20-Poly1305 ile akış halinde şifrelenir. Depolama hizmetinde yalnızca şifreli kopya tutulur.
                 </p>
             </div>
 
@@ -104,7 +104,7 @@
                     </div>
                 </div>
 
-                <button class="btn btn-secondary btn-cancel" id="cancel-btn">
+                <button type="button" class="btn btn-secondary btn-cancel" id="cancel-btn">
                     <i data-lucide="x-circle"></i> Yüklemeyi İptal Et
                 </button>
             </div>
@@ -124,7 +124,7 @@
                     <div class="links-section">
                         <div id="results-list" class="results-list"></div>
 
-                        <button class="btn btn-secondary btn-copy-all" id="copy-all-btn">
+                        <button type="button" class="btn btn-secondary btn-copy-all" id="copy-all-btn">
                             <i data-lucide="copy-check"></i> Tüm Linkleri Kopyala
                         </button>
                     </div>
@@ -138,7 +138,7 @@
                     </div>
                 </div>
 
-                <button class="btn btn-primary btn-reset" id="reset-btn">
+                <button type="button" class="btn btn-primary btn-reset" id="reset-btn">
                     <i data-lucide="plus-circle"></i> Yeni Dosya Yükle
                 </button>
             </div>

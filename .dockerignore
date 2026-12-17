@@ -1,0 +1,9 @@
+.git
+node_modules
+data
+test
+.github
+*.log
+.DS_Store
+README.md
+docker-compose*.yml

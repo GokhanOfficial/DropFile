@@ -1,14 +1,12 @@
 name: image
 
 # Image GitHub'da derlenir ve GHCR registry'sine basılır; sunucu derlemez, sistem Watchtower'ı çeker.
-# - main'e her push: yeni image (latest + sha etiketi)
-# - pull request (Dependabot dahil): yalnız derleme denemesi, push yok
+# - main'e kod değişikliği geldiğinde: yeni image (latest + sha etiketi)
 # - aylık: önbelleksiz yeniden derleme, taban image ve işletim sistemi paketleri tazelenir
 on:
   push:
     paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
     branches: [main]
-  pull_request:
   schedule:
     - cron: "0 1 1 * *"   # Ayın 1'i 04:00 (TR)
   workflow_dispatch:
@@ -38,7 +36,7 @@ jobs:
       - uses: docker/setup-buildx-action@v4
 
       - id: push
-        run: echo "ok=${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}" >> "$GITHUB_OUTPUT"
+        run: echo "ok=${{ github.ref == 'refs/heads/main' }}" >> "$GITHUB_OUTPUT"
 
       - if: steps.push.outputs.ok == 'true'
         uses: docker/login-action@v4
