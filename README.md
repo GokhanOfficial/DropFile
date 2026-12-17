@@ -2,83 +2,64 @@
 
 ![DropFile Arayüzü](public/preview.png)
 
-DropFile, dosyalarınızı hızlı, güvenli ve geçici olarak paylaşmanızı sağlayan, modern tasarıma sahip bir web uygulamasıdır. Dosyalar tarayıcıdan yerel DropFile sunucusuna yüklenir; sunucu bunları **AES-256-GCM** ile şifreleyip [tmpfiles.org](https://tmpfiles.org) altyapısına iletir. DropFile sunucusunda dosyalar kalıcı olarak tutulmaz; yalnızca şifreleme anahtarı/IV meta verisi saklanır. İndirme sırasında şifreli blob sunucudan çekilir ve çözülerek istemciye iletilir.
+DropFile, dosyalarınızı geçici olarak paylaşmanızı sağlayan bir web uygulamasıdır. Dosya tarayıcıdan DropFile sunucusuna gider ve sunucu dosyayı akış halinde **ChaCha20-Poly1305** ile şifreleyerek [tmpfiles.org](https://tmpfiles.org) hizmetine iletir. DropFile, bağlantı ve şifreleme meta verisini `data/` dizininde saklar. İndirme sırasında şifreli kopyayı depolama hizmetinden alıp sunucuda çözer.
 
 ## Özellikler
 
-- 🔒 **Sunucu Tarafında Şifreleme:** Dosyalar AES-256-GCM ile uçtan uca şifrelenir; tmpfiles.org yalnızca şifreli kopyayı tutar, anahtar DropFile meta verisinde kalır.
-- 📦 **Çoklu Dosya Yükleme:** Birden fazla dosyayı tek seferde sürükleyip bırakabilir veya seçebilirsiniz; her dosya için ayrı ayrı doğrudan ve önizleme linkleri üretilir.
-- 📱 **Mobil Uyumlu Modern Arayüz:** Karanlık tema (Dark Mode) ve glassmorphism detaylarıyla premium bir kullanıcı deneyimi sunar.
-- ⚡ **Minimal Bağımlılık:** Arka plandaki Node.js sunucusu yerleşik modüller (`http`, `fs`, `crypto`) ve multipart ayrıştırma için `busboy` paketi ile çalışır.
-- ⏱️ **Özelleştirilebilir Saklama Süresi:** Dosyalarınızın 1 saatten 48 saate kadar ne kadar süreyle saklanacağını seçebilirsiniz.
-- 🔗 **Doğrudan İndirme & Önizleme:** Yükleme tamamlandığında hem doğrudan indirme linki hem de dosya detaylarını gösteren bir önizleme sayfası linki sağlar.
-- 📷 **QR Kod Üretimi:** Tek dosya yüklemelerinde, mobil cihazlardan hızlı erişim için anında QR kod oluşturur.
+- 🔒 **Sunucu Tarafında Şifreleme** — Dosyalar aktarım sırasında parçalar halinde işlenir. Bu sayede dosya boyutu büyüse de aktarım başına bellek kullanımı düşük ve sınırlı kalır.
+- 📦 **Çoklu Dosya Yükleme** — Birden fazla dosyayı seçebilir veya sürükleyip bırakabilirsiniz. Dosyalar sırayla yüklenir ve her biri için ayrı bağlantılar üretilir. Dosya başına sınır 100 MB'dır.
+- 📱 **Mobil Uyumlu Arayüz** — Koyu tema ve glassmorphism görünümü mobilde ve masaüstünde çalışır.
+- ⏱️ **Bağlantı Süresi** — Bağlantılar 1–48 saat arasında geçerli olabilir. DropFile, seçilen süreyi saniye cinsinden `expire` alanıyla tmpfiles.org'a iletir ve kendi bağlantısının süresini ayrıca uygular. Dosyayı uzakta ne kadar süreyle tutacağını tmpfiles.org belirler.
+- 🔗 **İndirme ve Önizleme** — Yükleme tamamlandığında doğrudan indirme ve dosya detaylarını gösteren önizleme bağlantıları sunulur. Tek dosya yüklendiğinde QR kod da gösterilir.
 
-## Kurulum ve Çalıştırma
+## Yerel Kurulum ve Test
 
-Proje, çok hafif bir `node:alpine` Docker imajı üzerinde çalışacak şekilde yapılandırılmıştır.
-
-### Gereksinimler
-- Docker
-- Docker Compose
-
-### Adımlar
-
-1. Proje dizininde bir terminal açın.
-2. Aşağıdaki komut ile Docker konteynerini derleyip arka planda başlatın:
-   ```bash
-   docker compose up --build -d
-   ```
-3. Tarayıcınızda [http://localhost:9392](http://localhost:9392) adresine giderek uygulamayı kullanmaya başlayabilirsiniz.
-   *(Eğer sunucu üzerinde çalıştırıyorsanız sunucunuzun IP adresini ve 9392 portunu kullanın).*
-
-Alternatif olarak Docker olmadan doğrudan Node.js ile de çalıştırabilirsiniz:
+Node.js 24 veya 26 ile başlatmak için:
 
 ```bash
-npm install
-node server.js
+npm ci
+npm test
+npm start
 ```
+
+Uygulama [http://localhost:9392](http://localhost:9392) adresinde açılır. `npm test`, Node.js'in yerleşik test çalıştırıcısını kullanır. GitHub Actions, pull request'lerde ve `main` dalına gelen kod değişikliklerinde testleri iki Node.js sürümünde de çalıştırır.
+
+Geliştirme makinesinde Docker Compose ile çalıştırırken harici `traefik-proxy` ağı mevcut olmalıdır. Bu ağı ilk kez hazırlamak gerekiyorsa `docker network create traefik-proxy` komutunu çalıştırın. Ardından:
+
+```bash
+mkdir -p data
+sudo chown 1000:1000 data
+docker compose up --build -d
+```
+
+Compose, `./data` dizinini konteynere bağlar. Konteynerdeki `node` kullanıcısının (UID/GID `1000:1000`) dizine ve mevcut meta veri dosyalarına yazabilmesi gerekir. Başka bir kurulumdan taşınan dosyalarda da bu izinleri kontrol edin.
 
 ## Proje Yapısı
 
 ```text
 .
-├── Dockerfile             # Node.js Alpine tabanlı çok hafif imaj yapılandırması
-├── docker-compose.yml     # Konteyneri 9392 portu ile dışa açan yapılandırma
-├── package.json           # npm bağımlılıkları (busboy)
-├── server.js              # HTTP sunucusu: AES-256-GCM şifreleme, tmpfiles.org yükleme,
-│                          # /d/:id indirme, /f/:id önizleme, statik dosya servisi, TTL cleanup
-├── data/                  # Şifreleme anahtarı/IV meta verisi (kalıcı, .gitignore'da)
-└── public/                # İstemci tarafı (Frontend) dosyaları
-    ├── index.html         # Ana sayfa ve sayfa iskeleti
-    ├── preview.png        # Sosyal paylaşımlar (Open Graph) için görsel
-    ├── favicon.svg        # Marka ikonu (Geometrik "D" Logosu)
-    ├── css/style.css      # Özelleştirilmiş dark-theme arayüz tasarımları
-    └── js/app.js          # Çoklu dosya yükleme, ilerleme takibi, toast bildirimleri, QR kod
+├── Dockerfile             # Root dışı kullanıcı ve /healthz kontrolü
+├── docker-compose.yml     # Yerel port, Traefik ağı ve kaynak sınırları
+├── package.json           # Başlatma ve test komutları, busboy bağımlılığı
+├── server.js              # HTTP rotaları ve dosya aktarımı
+├── lib/                   # Sunucu modülleri
+├── test/                  # Node.js testleri
+├── data/                  # Kalıcı şifreleme ve bağlantı meta verisi
+└── public/                # HTML, CSS, JS ve statik görseller
 ```
 
-## Güvenlik Altyapısı
+## Güvenlik ve İşletim
 
-- **AES-256-GCM şifreleme:** Dosyalar sunucuda şifrelenir; anahtar/IV meta verisi `data/` dizininde saklanır, süresi dolduğunda kalıcı olarak silinir.
-- **Dizin dışına çıkma (Directory Traversal) koruması:** Statik dosya servisinde özel yol normalizasyonu sağlanmıştır.
-- **Güçlü HTTP header'ları:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` ve HTML yanıtları için `Content-Security-Policy` tanımlanmıştır.
-- **Content-Disposition güvenliği:** İndirme başlığında CRLF enjeksiyonu engellenmiş, UTF-8 dosya adları RFC 5987 (`filename*`) ile iletilir.
-- **Tedarik zinciri (supply chain):** CDN script'leri (Lucide, QRious) sabit sürüme sabitlenmiş ve `crossorigin="anonymous"` ile yüklenir.
-- Tek npm bağımlılığı `busboy`'dur (multipart form ayrıştırma). Şifreleme için yerleşik `crypto` modülü kullanılır.
+- **Şifreleme ve erişim** — Depolama hizmeti şifreli kopyayı alır. Anahtar ve bağlantı meta verisi `data/` dizininde tutulur. DropFile, indirme isteğinde dosyayı sunucuda çözer. Trafiği HTTPS üzerinden sunmak için Traefik kullanılır.
+- **Yük sınırları** — Sunucu, eşzamanlı aktarım sayısını süreç genelinde sınırlar ve istek hızını denetler. Compose yapılandırması ayrıca konteyneri 256 MB bellek, bir CPU ve 100 süreçle sınırlar.
+- **Güvenlik başlıkları** — HTML sayfalarında Content Security Policy (CSP) uygulanır. `script-src` içinde `'unsafe-inline'` bulunmaz. Lucide ve QRious sabit CDN dosya yollarından yüklenir ve tarayıcı SHA-384 SRI özetlerini doğrular.
+- **Proxy ve sağlık kontrolü** — Compose, `9392` portunu yalnızca `127.0.0.1` adresine açar. Traefik uygulamaya `traefik-proxy` ağı üzerinden ulaşır. `TRUST_PROXY=true` yalnızca güvenilen bir ters proxy arkasında kullanılmalıdır; istemci IP'si yalnızca özel ağdaki eşten gelen `X-Real-IP` başlığından okunur (`X-Forwarded-For` istemci tarafından yazılabildiği için kullanılmaz). Docker sağlık kontrolü `GET /healthz` ile uygulamayı yerelden yoklar.
 
-## Yasal Uyarı / Bilgilendirme
+## Sunucuda Hazır İmajla Çalıştırma
 
-Bu proje yüklenen dosyaları şifreli olarak [tmpfiles.org](https://tmpfiles.org) genel hizmeti üzerinde geçici olarak barındırır. Kişisel ve hassas verileri yüklemeden önce bu durumu ve ilgili platformun kullanım koşullarını göz önünde bulundurunuz.
+Canlı sunucu GHCR'daki `ghcr.io/gokhanofficial/dropfile:latest` imajını kullanır. GitHub Actions, `main` dalına gelen kod değişikliklerinde imajı derler ve her ayın 1'inde saat 04.00'te (Türkiye saati) taban imajı ve sistem paketlerini tazelemek için önbelleksiz derleme yapar.
 
-<!-- image-dagitim -->
-## Sunucuda çalıştırma: hazır image, sunucuda derleme yok
-
-Bu proje sunucuda **derlenmez**. GitHub Actions (`.github/workflows/image.yml`) `main`'e her push'ta image'ı
-derler, haftada bir önbelleksiz yeniden derler (taban image ve işletim sistemi paketleri tazelenir) ve GHCR'a basar:
-
-- `ghcr.io/gokhanofficial/dropfile:latest`
-
-Sunucu bunu git dışı bir `docker-compose.override.yml` ile çeker; bu dosya `build`'i kapatır:
+Sunucudaki git dışı `docker-compose.override.yml` dosyası yerel derlemeyi devre dışı bırakır:
 
 ```yaml
 services:
@@ -87,7 +68,10 @@ services:
     image: ghcr.io/gokhanofficial/dropfile:latest
 ```
 
-Sistem genelindeki Watchtower (`/root/projects/watchtower`) her gün 05:00'te yeni image'ı çekip container'ı
-yeniler. Hemen yayına almak için: `main`'e birleştir, `image` workflow'unun bitmesini bekle, sonra
-`docker compose pull && docker compose up -d --no-build`. Sunucuda `docker compose up --build` çalıştırma.
-Dependabot haftalık minor/patch PR'ları açar; bütün kontroller geçerse otomatik birleştirilir.
+Sistem genelindeki Watchtower (`/root/projects/watchtower`) her gün 05.00'te yeni imajı çeker. Hemen yayına almak için `image` iş akışı tamamlandıktan sonra sunucuda çalıştırın:
+
+```bash
+docker compose pull && docker compose up -d --no-build
+```
+
+Dependabot, minor ve patch sürüm güncellemelerini aylık olarak gruplar. CI ve diğer kontroller başarıyla tamamlandığında güncel Dependabot PR'ı otomatik birleştirilir ve `image` iş akışı başlatılır.
