@@ -484,3 +484,84 @@ httpTest('the third upload in a two-request window returns 429 and Retry-After',
     assert.ok(Number(blocked.headers['retry-after']) >= 1);
     assert.deepEqual(mock.calls, ['POST', 'POST']);
 }, { uploadRateLimitMax: 2 });
+
+// ---------------------------------------------------------------------------
+// Custom links (slug)
+// ---------------------------------------------------------------------------
+
+function slugPart(slug) {
+    return Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="slug"\r\n\r\n${slug}\r\n`);
+}
+
+for (const order of ['before', 'after']) {
+    httpTest(`custom slug ${order} file is used for both routes`, async ({ post, request, mock }) => {
+        const file = filePart(largeFile);
+        const slug = slugPart('Rapor_2026-final');
+        const { data } = json(await post(order === 'before' ? form(slug, file) : form(file, slug)));
+        assert.equal(data.id, 'Rapor_2026-final');
+        assert.equal(data.custom, true);
+        assert.match(data.directUrl, /\/d\/Rapor_2026-final$/);
+        assert.match(data.previewUrl, /\/f\/Rapor_2026-final$/);
+        // The upstream never learns the slug either.
+        assert.equal(mock.uploads[0].raw.includes('Rapor_2026-final'), false);
+        assert.deepEqual(check(await request('/d/Rapor_2026-final')).body, largeFile);
+        check(await request('/f/Rapor_2026-final'));
+    });
+}
+
+httpTest('empty slug field falls back to a random id', async ({ post }) => {
+    const { data } = json(await post(form(slugPart('   '), filePart(Buffer.from('x')))));
+    assert.equal(data.custom, false);
+    assert.match(data.id, /^[\w-]{16}$/);
+});
+
+for (const bad of ['ab', '-start', 'end_', 'has space', 'ümlaut', 'a/b', 'x'.repeat(65), '../etc']) {
+    httpTest(`invalid slug ${JSON.stringify(bad).slice(0, 20)} is rejected before contacting the upstream`, async ({ post, mock, dataDir }) => {
+        const result = json(await post(form(slugPart(bad), filePart(largeFile))), 400);
+        assert.equal(result.status, 'error');
+        assert.deepEqual(mock.calls, []);
+        assert.deepEqual(await fs.readdir(dataDir), []);
+    });
+}
+
+// The mock upstream always serves the latest blob, so these tests check the
+// stored record (its key) rather than downloading.
+httpTest('a taken slug is rejected with 409 and never overwrites the existing record', async ({ post, dataDir }) => {
+    json(await post(form(slugPart('paylasim'), filePart(Buffer.from('first file')))));
+    const file = path.join(dataDir, 'paylasim.json');
+    const before = await fs.readFile(file, 'utf-8');
+    const second = json(await post(form(slugPart('paylasim'), filePart(Buffer.from('second file')))), 409);
+    assert.match(second.message, /kullanılıyor/);
+    assert.equal(await fs.readFile(file, 'utf-8'), before);
+    assert.deepEqual(await fs.readdir(dataDir), ['paylasim.json']);
+});
+
+httpTest('concurrent uploads with the same slug: exactly one wins', async ({ post, dataDir }) => {
+    const bodies = ['a', 'bb', 'ccc'];
+    const results = await Promise.all(bodies.map(b => post(form(filePart(Buffer.from(b)), slugPart('yaris')))));
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 409, 409]);
+    const winner = bodies[results.findIndex(r => r.status === 200)];
+    const record = JSON.parse(await fs.readFile(path.join(dataDir, 'yaris.json'), 'utf-8'));
+    assert.equal(record.size, winner.length);
+    assert.deepEqual(await fs.readdir(dataDir), ['yaris.json']); // no tmp leftovers
+});
+
+httpTest('an expired record no longer blocks its slug', async ({ post, request, dataDir }) => {
+    json(await post(form(slugPart('eski-link'), filePart(Buffer.from('old')))));
+    const file = path.join(dataDir, 'eski-link.json');
+    const record = JSON.parse(await fs.readFile(file));
+    await fs.writeFile(file, JSON.stringify({ ...record, expiresAt: Date.now() - 1000 }));
+    const fresh = Buffer.from('new');
+    json(await post(form(slugPart('eski-link'), filePart(fresh))));
+    assert.deepEqual(check(await request('/d/eski-link')).body, fresh);
+});
+
+httpTest('slug availability endpoint', async ({ post, request }) => {
+    json(await post(form(slugPart('dolu'), filePart(Buffer.from('x')))));
+    assert.deepEqual(json(await request('/api/slug/bos-link')).data, { slug: 'bos-link', valid: true, available: true });
+    assert.deepEqual(json(await request('/api/slug/dolu')).data, { slug: 'dolu', valid: true, available: false });
+    assert.equal(json(await request('/api/slug/a')).data.valid, false);
+    assert.equal(json(await request('/api/slug/%C3%BC%C3%BC%C3%BC')).data.valid, false);
+    assert.equal(json(await request('/api/slug/%E0%A4%A')).data.valid, false);
+    check(await request('/api/slug/dolu', { method: 'POST' }), 405);
+});

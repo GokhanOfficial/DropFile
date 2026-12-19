@@ -62,6 +62,20 @@
                     </div>
                 </div>
 
+                <div class="slug-container">
+                    <label for="slug-input" class="field-label">
+                        <i data-lucide="link"></i> Özel Bağlantı <span class="optional-tag">İsteğe bağlı</span>
+                    </label>
+                    <div class="slug-input-group" id="slug-group">
+                        <span class="slug-prefix" id="slug-prefix" title="">/f/</span>
+                        <input type="text" id="slug-input" maxlength="60" placeholder="ornek-dosya"
+                               autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                               aria-describedby="slug-hint" />
+                        <span class="slug-status" id="slug-status" aria-hidden="true"></span>
+                    </div>
+                    <p class="slug-hint" id="slug-hint" aria-live="polite"></p>
+                </div>
+
                 <!-- Drop Area -->
                 <div class="drop-zone" id="drop-zone">
                     <input type="file" id="file-input" class="file-input" multiple />
@@ -132,7 +146,7 @@
                     <!-- QR Code Section (single file only) -->
                     <div class="qr-section" id="qr-section">
                         <div class="qr-container">
-                            <canvas id="qr-code"></canvas>
+                            <canvas id="qr-code" role="img" aria-label="İndirme bağlantısının QR kodu"></canvas>
                         </div>
                         <p class="qr-text">Mobil cihazınızdan hızlıca indirmek için kodu taratın</p>
                     </div>

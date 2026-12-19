@@ -10,6 +10,7 @@ DropFile, dosyalarınızı geçici olarak paylaşmanızı sağlayan bir web uygu
 - 📦 **Çoklu Dosya Yükleme** — Birden fazla dosyayı seçebilir veya sürükleyip bırakabilirsiniz. Dosyalar sırayla yüklenir ve her biri için ayrı bağlantılar üretilir. Dosya başına sınır 100 MB'dır.
 - 📱 **Mobil Uyumlu Arayüz** — Koyu tema ve glassmorphism görünümü mobilde ve masaüstünde çalışır.
 - ⏱️ **Bağlantı Süresi** — Bağlantılar 1–48 saat arasında geçerli olabilir. DropFile, seçilen süreyi saniye cinsinden `expire` alanıyla tmpfiles.org'a iletir ve kendi bağlantısının süresini ayrıca uygular. Dosyayı uzakta ne kadar süreyle tutacağını tmpfiles.org belirler.
+- 🔗 **Özel Bağlantı** — İsteğe bağlı olarak `/d/<ad>` ve `/f/<ad>` adresleri seçilebilir (3–64 karakter; harf, rakam, `-`, `_`; harf/rakamla başlayıp biter). Yükleme formunda `slug` alanıyla gönderilir; kullanımdaki bir ad `409` ile reddedilir ve süresi dolmuş kaydın adı yeniden kullanılabilir. Uygunluk: `GET /api/slug/<ad>` → `{ valid, available }`. Birden çok dosyada arayüz `ad`, `ad-2`, `ad-3`… üretir. Özel adlar tahmin edilebilir; hassas dosyalarda rastgele bağlantı önerilir.
 - 🔗 **İndirme ve Önizleme** — Yükleme tamamlandığında doğrudan indirme ve dosya detaylarını gösteren önizleme bağlantıları sunulur. Tek dosya yüklendiğinde QR kod da gösterilir.
 
 ## Yerel Kurulum ve Test
