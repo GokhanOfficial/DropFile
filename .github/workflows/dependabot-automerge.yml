@@ -1,7 +1,7 @@
 name: dependabot-automerge
 
 # Dependabot PR'ı, CI testleri ve diğer kontroller başarılıysa birleştirilir ve image yeniden
-# derlenir. Major sürüm güncellemeleri Dependabot'ta kapalı; güvenlik PR'ları da aynı testlerden geçmek zorunda.
+# derlenir. Yalnız minor/patch otomatik birleşir; major (güvenlik PR'ı dahil) veya türü okunamayan PR'a yorum bırakılıp elle incelemeye bırakılır.
 # GITHUB_TOKEN ile yapılan birleştirme push tetiklemediği için image workflow'u elle başlatılır.
 on:
   workflow_run:
@@ -36,5 +36,14 @@ jobs:
           kalan=$(gh api "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
                   --jq '[.check_runs[] | select(.name != "merge") | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral"))] | length')
           if [ "$kalan" != "0" ]; then echo "Bitmemiş veya başarısız $kalan kontrol var."; exit 0; fi
+          # Major sürüm (güvenlik PR'ı olsa bile) ve meta verisi okunamayan PR'lar elle incelemeye kalır.
+          # Dependabot commit mesajına "update-type: version-update:semver-<tür>" satırlarını yazar.
+          turler=$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.message' \
+                   | grep -oE 'update-type: *version-update:semver-[a-z]+' | sed 's/.*semver-//' | sort -u | tr '\n' ' ')
+          echo "Güncelleme türleri: ${turler:-bilinmiyor}"
+          if [ -z "$turler" ] || echo "$turler" | grep -qw major; then
+            gh pr comment "$pr" -R "$REPO" --body "Otomatik birleştirme atlandı: major sürüm güncellemesi veya güncelleme türü okunamadı (${turler:-bilinmiyor}). Elle inceleyip birleştirin."
+            exit 0
+          fi
           gh pr merge "$pr" -R "$REPO" --squash --delete-branch --match-head-commit "$SHA"
           gh workflow run image.yml -R "$REPO" --ref main
