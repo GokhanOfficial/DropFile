@@ -27,6 +27,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const resetBtn = document.getElementById('reset-btn');
     const qrCanvas = document.getElementById('qr-code');
 
+    const slugInput = document.getElementById('slug-input');
+    const slugGroup = document.getElementById('slug-group');
+    const slugPrefix = document.getElementById('slug-prefix');
+    const slugStatus = document.getElementById('slug-status');
+    const slugHint = document.getElementById('slug-hint');
+
     // Maximum file size: 100 MB (in bytes)
     const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
@@ -36,7 +42,15 @@ document.addEventListener('DOMContentLoaded', () => {
     let results = [];            // completed uploads: {name, size, directUrl, previewUrl}
     let currentXHR = null;
     let retryTimer;
+    let batchSlug = '';          // custom link base for the current batch
     let activeStep = uploadStep;
+
+    // Custom link (slug) state
+    const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,58}[A-Za-z0-9]$/; // 3-60 chars (server allows 64; room for "-N")
+    const SLUG_DEFAULT_HINT = 'Boş bırakırsanız rastgele bir bağlantı oluşturulur. Özel bağlantılar tahmin edilebilir; hassas dosyalar için boş bırakın.';
+    let slugState = 'empty';     // empty | invalid | checking | available | taken | error
+    let slugCheckTimer;
+    let slugCheckSeq = 0;
 
     function refreshIcons() {
         if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -110,10 +124,104 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // Dropping a file outside the drop zone would make the browser navigate
+    // away to the file; swallow those drops.
+    ['dragover', 'drop'].forEach(eventName => {
+        window.addEventListener(eventName, (e) => {
+            if (!dropZone.contains(e.target)) e.preventDefault();
+        });
+    });
+
     // Select Button trigger
     selectBtn.addEventListener('click', () => {
         fileInput.click();
     });
+
+    /* ==========================================================================
+       CUSTOM LINK (SLUG)
+       ========================================================================== */
+    // LRM marks keep "/f/" in place inside the RTL-ellipsis container.
+    slugPrefix.textContent = `\u200E${location.host}/f/\u200E`;
+    slugPrefix.title = `${location.origin}/f/`;
+    setSlugUI('empty', SLUG_DEFAULT_HINT);
+
+    const TR_MAP = { 'ı': 'i', 'İ': 'I', 'ğ': 'g', 'Ğ': 'G', 'ü': 'u', 'Ü': 'U', 'ş': 's', 'Ş': 'S', 'ö': 'o', 'Ö': 'O', 'ç': 'c', 'Ç': 'C' };
+
+    // Friendly normalisation while typing: Turkish letters -> ASCII,
+    // whitespace -> "-", everything else outside [A-Za-z0-9_-] dropped.
+    function normalizeSlugInput(value) {
+        return value
+            .replace(/[ıİğĞüÜşŞöÖçÇ]/g, (c) => TR_MAP[c])
+            .replace(/\s+/g, '-')
+            .replace(/[^A-Za-z0-9_-]/g, '')
+            .slice(0, 60);
+    }
+
+    function setSlugUI(state, message) {
+        slugState = state;
+        slugGroup.dataset.state = state;
+        slugHint.dataset.state = state;
+        slugHint.textContent = message;
+        const icons = { available: 'check', taken: 'x', invalid: 'alert-circle', checking: 'loader', error: 'alert-circle' };
+        slugStatus.innerHTML = icons[state] ? `<i data-lucide="${icons[state]}"></i>` : '';
+        refreshIcons();
+    }
+
+    function currentSlug() {
+        return slugInput.value.trim();
+    }
+
+    slugInput.addEventListener('input', () => {
+        const normalized = normalizeSlugInput(slugInput.value);
+        if (normalized !== slugInput.value) {
+            const pos = Math.max(0, (slugInput.selectionStart || 0) - (slugInput.value.length - normalized.length));
+            slugInput.value = normalized;
+            slugInput.setSelectionRange(pos, pos);
+        }
+        validateSlug();
+    });
+
+    function validateSlug() {
+        clearTimeout(slugCheckTimer);
+        const seq = ++slugCheckSeq;
+        const slug = currentSlug();
+        if (!slug) {
+            setSlugUI('empty', SLUG_DEFAULT_HINT);
+            return;
+        }
+        if (!SLUG_RE.test(slug)) {
+            setSlugUI('invalid', slug.length < 3
+                ? 'En az 3 karakter olmalı.'
+                : 'Harf veya rakamla başlayıp bitmeli; yalnızca harf, rakam, "-" ve "_" kullanılabilir.');
+            return;
+        }
+        setSlugUI('checking', 'Kontrol ediliyor...');
+        slugCheckTimer = setTimeout(async () => {
+            try {
+                const res = await fetch(`/api/slug/${encodeURIComponent(slug)}`, { cache: 'no-store' });
+                const body = await res.json();
+                if (seq !== slugCheckSeq) return; // stale answer
+                if (!res.ok || body?.status !== 'success') throw new Error('bad response');
+                if (!body.data.valid) {
+                    setSlugUI('invalid', 'Bu bağlantı adı geçersiz.');
+                } else if (body.data.available) {
+                    setSlugUI('available', `Kullanılabilir: ${location.host}/f/${slug}`);
+                } else {
+                    setSlugUI('taken', 'Bu bağlantı zaten kullanılıyor. Başka bir ad deneyin.');
+                }
+            } catch (err) {
+                if (seq !== slugCheckSeq) return;
+                // The server re-checks on upload; let the user continue.
+                setSlugUI('error', 'Uygunluk kontrol edilemedi; yükleme sırasında tekrar denenecek.');
+            }
+        }, 350);
+    }
+
+    // Slug for the n-th file of a batch: "ad", "ad-2", "ad-3", ...
+    function slugForIndex(base, index) {
+        if (!base) return '';
+        return index === 0 ? base : `${base}-${index + 1}`;
+    }
 
     /* ==========================================================================
        FILE VALIDATION AND UPLOAD LIFE CYCLE
@@ -140,13 +248,24 @@ document.addEventListener('DOMContentLoaded', () => {
         fileInput.value = '';
         if (valid.length === 0) return;
 
+        const slug = currentSlug();
+        if (slug && (slugState === 'invalid' || slugState === 'taken')) {
+            showToast(slugState === 'taken'
+                ? 'Seçtiğiniz özel bağlantı kullanımda. Başka bir ad girin veya alanı boş bırakın.'
+                : 'Özel bağlantı geçersiz. Düzeltin veya alanı boş bırakın.', 'error');
+            slugInput.focus();
+            return;
+        }
+        batchSlug = slug;
+
         // Start a fresh batch
         uploadQueue = valid;
         uploadIndex = 0;
         results = [];
 
         const expireSeconds = expireSelect.value;
-        const expireLabel = expireSelect.options[expireSelect.selectedIndex].text;
+        // "24 Saat (1 Gün) — Varsayılan" -> "24 Saat (1 Gün)"
+        const expireLabel = expireSelect.options[expireSelect.selectedIndex].text.replace(/\s*—\s*Varsayılan\s*$/, '');
 
         startNextUpload(expireSeconds, expireLabel);
     }
@@ -181,6 +300,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const formData = new FormData();
         if (expireSeconds) {
             formData.append('expire', expireSeconds);
+        }
+        // Text fields before the file so the server can reject a bad or
+        // taken slug before the whole file has been sent.
+        const slug = slugForIndex(batchSlug, uploadIndex);
+        if (slug) {
+            formData.append('slug', slug);
         }
         formData.append('file', file);
 
@@ -425,10 +550,16 @@ document.addEventListener('DOMContentLoaded', () => {
         currentXHR = null;
         xhr?.abort();
         // Clear state
+        const hadResults = results.length > 0;
         uploadQueue = [];
         uploadIndex = 0;
         results = [];
+        batchSlug = '';
         fileInput.value = '';
+        // A used custom link is now taken: clear it after a successful batch,
+        // otherwise re-check (e.g. after a cancel).
+        if (hadResults) slugInput.value = '';
+        validateSlug();
         resultsList.innerHTML = '';
         progressCounter.innerHTML = '';
         progressBarFill.style.width = '0%';

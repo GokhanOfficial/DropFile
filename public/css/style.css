@@ -257,6 +257,108 @@ body {
     color: var(--color-text-muted);
 }
 
+/* Custom link (slug) */
+.slug-container {
+    margin-bottom: 24px;
+}
+
+.optional-tag {
+    font-family: var(--font-sans);
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--color-text-muted);
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    padding: 1px 6px;
+}
+
+.slug-input-group {
+    display: flex;
+    align-items: center;
+    background: rgba(10, 14, 26, 0.8);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.slug-input-group:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
+}
+
+.slug-input-group[data-state="available"] { border-color: rgba(16, 185, 129, 0.6); }
+.slug-input-group[data-state="invalid"],
+.slug-input-group[data-state="taken"] { border-color: rgba(239, 68, 68, 0.6); }
+
+.slug-prefix {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 55%;
+    padding: 14px 4px 14px 18px;
+    color: var(--color-text-muted);
+    font-size: 0.95rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;          /* ellipsis eats the host, "/f/" stays visible */
+    text-align: left;
+    user-select: none;
+}
+
+.slug-input-group input {
+    flex: 1;
+    min-width: 80px;
+    background: transparent;
+    border: none;
+    outline: none;
+    padding: 14px 8px 14px 0;
+    color: var(--color-text-main);
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+    font-weight: 500;
+}
+
+.slug-input-group input::placeholder {
+    color: rgba(148, 163, 184, 0.45);
+}
+
+.slug-status {
+    display: flex;
+    align-items: center;
+    padding-right: 14px;
+    flex-shrink: 0;
+}
+
+.slug-status:empty { padding-right: 0; }
+
+.slug-status i,
+.slug-status svg {
+    width: 18px;
+    height: 18px;
+}
+
+.slug-input-group[data-state="available"] .slug-status { color: var(--color-success); }
+.slug-input-group[data-state="invalid"] .slug-status,
+.slug-input-group[data-state="taken"] .slug-status { color: #f87171; }
+.slug-input-group[data-state="error"] .slug-status,
+.slug-input-group[data-state="checking"] .slug-status { color: var(--color-text-muted); }
+.slug-input-group[data-state="checking"] .slug-status svg { animation: spin 1s linear infinite; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.slug-hint {
+    font-size: 0.78rem;
+    color: var(--color-text-muted);
+    margin-top: 8px;
+    padding-left: 2px;
+    line-height: 1.4;
+}
+
+.slug-hint[data-state="available"] { color: var(--color-success); }
+.slug-hint[data-state="invalid"],
+.slug-hint[data-state="taken"] { color: #f87171; }
+
 /* Drag & Drop Zone */
 .drop-zone {
     border: 2px dashed var(--color-border);
@@ -278,6 +380,12 @@ body {
 
 .drop-zone.dragover {
     transform: scale(0.99);
+}
+
+/* The (invisible) file input is the real focus target: show a ring. */
+.drop-zone:focus-within {
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.25);
 }
 
 .file-input {
@@ -693,6 +801,9 @@ body {
 }
 
 .success-subtitle {
+    text-align: center;
+    line-height: 1.5;
+    max-width: 100%;
     font-size: 0.9rem;
     color: var(--color-success);
     background: rgba(16, 185, 129, 0.06);
@@ -704,20 +815,23 @@ body {
 /* Results grid layout */
 .results-layout {
     display: grid;
-    grid-template-columns: 1fr auto;
+    /* minmax(0, 1fr): long file names / URLs must not push the QR column
+       out of the card (a plain 1fr track never shrinks below its content). */
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 28px;
     align-items: center;
 }
 
 /* When QR is hidden (multi-file), expand to single column */
 .results-layout.no-qr {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .links-section {
     display: flex;
     flex-direction: column;
     gap: 20px;
+    min-width: 0;
 }
 
 /* Per-file result cards */
@@ -728,6 +842,7 @@ body {
 }
 
 .result-card {
+    min-width: 0;
     background: rgba(10, 14, 26, 0.6);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
@@ -753,6 +868,7 @@ body {
 }
 
 .result-card-name {
+    flex: 1;
     font-size: 0.92rem;
     font-weight: 600;
     overflow: hidden;
@@ -819,6 +935,8 @@ body {
 }
 
 .btn-copy {
+    flex-shrink: 0;
+    white-space: nowrap;
     background: rgba(255, 255, 255, 0.03);
     border-left: 1px solid var(--color-border);
     padding: 0 16px;
@@ -1014,7 +1132,7 @@ body {
     }
 
     .results-layout {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         gap: 28px;
     }
 

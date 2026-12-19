@@ -42,6 +42,11 @@ const MIME_TYPES = {
 const DEFAULT_MAX_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
 const ID_LENGTH = 12; // bytes -> 16 url-safe base64 chars
 const ID_PATTERN = '[A-Za-z0-9_-]{1,64}';
+// User-chosen links: 3-64 chars, letters/digits/-/_, must start and end
+// with a letter or digit. Always a subset of ID_PATTERN.
+const SLUG_MIN_LENGTH = 3;
+const SLUG_MAX_LENGTH = 64;
+const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,62}[A-Za-z0-9]$/;
 const V1_IV_LENGTH = 16;
 const V1_OVERHEAD = 32; // iv (16) + tag (16)
 
@@ -120,6 +125,14 @@ function mapTmpfilesExpire(ttlSeconds) {
         if (ttlSeconds <= step) return step;
     }
     return TMPFILES_EXPIRE_STEPS[TMPFILES_EXPIRE_STEPS.length - 1];
+}
+
+function normalizeSlug(value) {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function isValidSlug(value) {
+    return typeof value === 'string' && SLUG_RE.test(value);
 }
 
 function generateId() {
@@ -508,6 +521,72 @@ function createAppServer(options = {}) {
         }
     }
 
+    // Create the record only if no live record holds this id. Used for
+    // user-chosen slugs so one upload can never overwrite another's link.
+    // An expired record under the same id is replaced.
+    async function createFileRecordExclusive(id, record) {
+        const finalPath = getMetadataPath(id);
+        const body = JSON.stringify(record, null, 2);
+        const tmpPath = path.join(dataDir, `.${id}.${crypto.randomBytes(6).toString('hex')}.tmp`);
+        const noHardLinks = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS']);
+
+        // Both variants fail with EEXIST instead of replacing the file.
+        async function claim() {
+            try {
+                await fsp.link(tmpPath, finalPath); // atomic: readers never see partial JSON
+            } catch (err) {
+                if (!noHardLinks.has(err.code)) throw err;
+                await fsp.writeFile(finalPath, body, { mode: 0o600, flag: 'wx' });
+            }
+        }
+
+        await fsp.writeFile(tmpPath, body, { mode: 0o600, flag: 'wx' });
+        try {
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    await claim();
+                    return;
+                } catch (err) {
+                    if (err.code !== 'EEXIST') throw err;
+                    if (attempt > 0 || !(await isRecordExpired(finalPath))) {
+                        const conflict = new Error('Slug already in use');
+                        conflict.code = 'DF_SLUG_TAKEN';
+                        throw conflict;
+                    }
+                    await fsp.unlink(finalPath).catch(() => {});
+                }
+            }
+        } finally {
+            await fsp.unlink(tmpPath).catch(() => {});
+        }
+    }
+
+    async function isRecordExpired(filePath) {
+        try {
+            const payload = JSON.parse(await fsp.readFile(filePath, 'utf-8'));
+            return !payload || typeof payload.expiresAt !== 'number' || Date.now() > payload.expiresAt;
+        } catch (err) {
+            if (err.code === 'ENOENT') return true;
+            // Corrupt JSON: treat as expired only once it is clearly not a
+            // write in progress.
+            try {
+                const st = await fsp.stat(filePath);
+                return Date.now() - st.mtimeMs > 60 * 1000;
+            } catch (statErr) {
+                return statErr.code === 'ENOENT';
+            }
+        }
+    }
+
+    async function isSlugAvailable(slug) {
+        try {
+            await fsp.access(getMetadataPath(slug));
+        } catch (err) {
+            return err.code === 'ENOENT';
+        }
+        return isRecordExpired(getMetadataPath(slug));
+    }
+
     async function loadFileRecord(id) {
         let text;
         try {
@@ -764,6 +843,7 @@ function createAppServer(options = {}) {
         let done = false;
         let fileSeen = false;
         let expireField = null;
+        let customSlug = null;
         let originalName = 'file';
         let mimeType = 'application/octet-stream';
         let encryptStream = null;
@@ -831,6 +911,7 @@ function createAppServer(options = {}) {
             }
             done = true;
             const now = Date.now();
+            const publicId = customSlug || id;
             const record = {
                 formatVersion: 2,
                 algorithm: 'chacha20-poly1305-stream',
@@ -844,18 +925,24 @@ function createAppServer(options = {}) {
                 createdAt: now,
                 expiresAt: now + ttlSeconds * 1000
             };
-            saveFileRecord(id, record).then(() => {
+            const save = customSlug ? createFileRecordExclusive(publicId, record) : saveFileRecord(publicId, record);
+            save.then(() => {
                 const base = getBaseUrl(req);
                 sendJson(res, 200, {
                     status: 'success',
                     data: {
-                        id,
-                        directUrl: `${base}/d/${id}`,
-                        previewUrl: `${base}/f/${id}`,
-                        expiresIn: ttlSeconds
+                        id: publicId,
+                        directUrl: `${base}/d/${publicId}`,
+                        previewUrl: `${base}/f/${publicId}`,
+                        expiresIn: ttlSeconds,
+                        custom: Boolean(customSlug)
                     }
                 });
             }).catch((err) => {
+                if (err.code === 'DF_SLUG_TAKEN') {
+                    sendJson(res, 409, { status: 'error', message: 'Bu özel bağlantı zaten kullanılıyor. Başka bir ad deneyin.' });
+                    return;
+                }
                 console.error(`Upload ${id}: failed to save metadata:`, err.code || err.message);
                 sendJson(res, 500, { status: 'error', message: 'Dosya kaydı oluşturulamadı.' });
             });
@@ -990,7 +1077,22 @@ function createAppServer(options = {}) {
         });
 
         busboy.on('field', (name, value) => {
-            if (name === 'expire') expireField = value;
+            if (name === 'expire') {
+                expireField = value;
+            } else if (name === 'slug') {
+                const slug = normalizeSlug(value);
+                if (!slug) return;
+                if (!isValidSlug(slug)) {
+                    fail(400, `Geçersiz özel bağlantı. ${SLUG_MIN_LENGTH}-${SLUG_MAX_LENGTH} karakter; yalnızca harf, rakam, "-" ve "_" kullanın (harf/rakamla başlayıp bitmeli).`);
+                    return;
+                }
+                customSlug = slug;
+                // Fail fast (before the whole file is streamed) when the slug
+                // is visibly taken. The final claim at save time is atomic.
+                isSlugAvailable(slug).then((available) => {
+                    if (!available) fail(409, 'Bu özel bağlantı zaten kullanılıyor. Başka bir ad deneyin.');
+                }, () => {});
+            }
         });
         busboy.on('filesLimit', () => fail(400, 'Tek seferde yalnızca bir dosya yüklenebilir.'));
         busboy.on('error', (err) => fail(400, 'Geçersiz multipart isteği.', err));
@@ -1262,6 +1364,22 @@ function createAppServer(options = {}) {
         sendText(res, 405, 'Method Not Allowed', { Allow: allow });
     }
 
+    async function handleSlugCheck(req, res, rawSlug) {
+        let slug;
+        try {
+            slug = normalizeSlug(decodeURIComponent(rawSlug));
+        } catch (err) {
+            slug = '';
+        }
+        if (!isValidSlug(slug)) {
+            sendJson(res, 200, { status: 'success', data: { slug, valid: false, available: false } });
+            return;
+        }
+        const available = await isSlugAvailable(slug);
+        sendJson(res, 200, { status: 'success', data: { slug, valid: true, available } });
+    }
+
+    const slugCheckRe = /^\/api\/slug\/([^/]{1,200})$/;
     const downloadRe = new RegExp(`^/(?:d|api/download)/(${ID_PATTERN})$`);
     const previewRe = new RegExp(`^/f/(${ID_PATTERN})$`);
 
@@ -1284,6 +1402,13 @@ function createAppServer(options = {}) {
         if (urlPath === '/api/upload') {
             if (method !== 'POST') return methodNotAllowed(res, 'POST');
             handleUpload(req, res);
+            return;
+        }
+
+        const slugMatch = slugCheckRe.exec(urlPath);
+        if (slugMatch) {
+            if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
+            await handleSlugCheck(req, res, slugMatch[1]);
             return;
         }
 
@@ -1354,6 +1479,8 @@ function createAppServer(options = {}) {
         runCleanup,
         loadFileRecord,
         saveFileRecord,
+        createFileRecordExclusive,
+        isSlugAvailable,
         downloadFromTmpfilesStream,
         getBaseUrl
     };
@@ -1371,6 +1498,8 @@ module.exports = {
     mapTmpfilesExpire,
     setSecurityHeaders,
     formatBytes,
+    isValidSlug,
+    normalizeSlug,
     MIN_TTL_SECONDS,
     MAX_TTL_SECONDS,
     DEFAULT_TTL_SECONDS
