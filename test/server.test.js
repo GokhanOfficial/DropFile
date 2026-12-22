@@ -3,10 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
 const { createAppServer } = require('../server');
 
 const host = '127.0.0.1';
@@ -111,6 +113,10 @@ async function setup(t, options = {}) {
         download(req, res) {
             res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
             res.end(mock.blob);
+        },
+        respond(res) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ status: 'success', data: { url: mock.url + '/stored' } }));
         }
     };
     const upstream = http.createServer((req, res) => {
@@ -132,8 +138,7 @@ async function setup(t, options = {}) {
                 const fields = parseUpload(req, raw);
                 mock.blob = fields.file.value;
                 mock.uploads.push({ fields, raw, headers: req.headers });
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ status: 'success', data: { url: mock.url + '/stored' } }));
+                mock.respond(res);
             } catch (err) {
                 mock.parseError = err;
                 res.writeHead(400).end();
@@ -156,6 +161,7 @@ async function setup(t, options = {}) {
         allowedDownloadHosts: [host], upstreamTimeoutMs: 5000,
         maxFileSize: 1024 * 1024, maxConcurrentUploads: 4, maxConcurrentDownloads: 4,
         maxTotalStreams: 8, uploadRateLimitMax: 20, downloadRateLimitMax: 20, rateLimitWindowMs: 60000,
+        healthCacheMs: 0,
         // Also fail if a regression would let an off-server redirect reach the network.
         requestImpl(config, callback) {
             mock.calls.push(config.method);
@@ -191,7 +197,7 @@ async function setup(t, options = {}) {
         }
         return { req, response, finish };
     }
-    return { request, post, upload, pendingUpload, mock, dataDir, app: server.app };
+    return { request, post, upload, pendingUpload, mock, dataDir, port, server, app: server.app };
 }
 
 function httpTest(name, run, options) {
@@ -565,3 +571,236 @@ httpTest('slug availability endpoint', async ({ post, request }) => {
     assert.equal(json(await request('/api/slug/%E0%A4%A')).data.valid, false);
     check(await request('/api/slug/dolu', { method: 'POST' }), 405);
 });
+
+// ---------------------------------------------------------------------------
+// Slug races
+// ---------------------------------------------------------------------------
+
+function storedRecord(marker, expiresAt) {
+    return { formatVersion: 2, remoteUrl: 'http://127.0.0.1/x', key: marker, expiresAt };
+}
+
+// Hold back the result of the n-th read of `file` by delays[n] ms (cycling), so
+// that a slow reader acts on an expired record after a fast one replaced it.
+// Equal delays would keep the racers in lockstep and hide the bug.
+function staggerReads(t, file, delays) {
+    const original = fs.readFile;
+    let n = 0;
+    const mocked = t.mock.method(fs, 'readFile', async (target, ...args) => {
+        const delay = target === file ? delays[n++ % delays.length] : 0;
+        const result = await original(target, ...args);
+        if (delay) await sleep(delay);
+        return result;
+    });
+    return () => mocked.mock.restore();
+}
+
+test('concurrent claims of an expired slug: exactly one wins and its record survives', async t => {
+    const { app, dataDir } = await setup(t);
+    const file = path.join(dataDir, 'eski.json');
+    const live = Date.now() + 60000;
+    for (const delays of [[40, 0], [30, 20, 10, 0], [0, 15, 30, 45]]) {
+        await fs.writeFile(file, JSON.stringify(storedRecord('old', 1)));
+        const restore = staggerReads(t, file, delays);
+        const names = Array.from({ length: 4 }, (_, i) => `${delays}#${i}`);
+        const outcomes = await Promise.allSettled(names.map(n => app.createFileRecordExclusive('eski', storedRecord(n, live))));
+        restore();
+        const winners = names.filter((_, i) => outcomes[i].status === 'fulfilled');
+        assert.equal(winners.length, 1);
+        for (const o of outcomes) if (o.status === 'rejected') assert.equal(o.reason.code, 'DF_SLUG_TAKEN');
+        assert.equal(JSON.parse(await fs.readFile(file, 'utf-8')).key, winners[0]);
+        assert.deepEqual(await fs.readdir(dataDir), ['eski.json']);
+    }
+});
+
+test('concurrent uploads over HTTP to an expired slug: exactly one gets the link', async t => {
+    const { post, dataDir } = await setup(t);
+    const file = path.join(dataDir, 'eski.json');
+    await fs.writeFile(file, JSON.stringify(storedRecord('old', 1)));
+    staggerReads(t, file, [0, 40, 80, 120]);
+    const bodies = ['a', 'bb', 'ccc', 'dddd'];
+    const results = await Promise.all(bodies.map(b => post(form(filePart(Buffer.from(b)), slugPart('eski')))));
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 409, 409, 409]);
+    const winner = bodies[results.findIndex(r => r.status === 200)];
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf-8')).size, winner.length);
+});
+
+test('cleanup never deletes a record that replaced the expired one it looked at', async t => {
+    const { app, dataDir } = await setup(t);
+    const file = path.join(dataDir, 'eski.json');
+    await fs.writeFile(file, JSON.stringify(storedRecord('old', 1)));
+    staggerReads(t, file, [60, 0]);
+    const cleanup = app.runCleanup();
+    await sleep(20); // cleanup has read the expired record but not deleted it yet
+    await app.createFileRecordExclusive('eski', storedRecord('new', Date.now() + 60000));
+    await cleanup;
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf-8')).key, 'new');
+});
+
+// ---------------------------------------------------------------------------
+// Timeouts and slow clients
+// ---------------------------------------------------------------------------
+
+test('request timeout defaults to 30 minutes and follows REQUEST_TIMEOUT_MS', async t => {
+    const { server } = await setup(t);
+    assert.equal(server.requestTimeout, 30 * 60 * 1000);
+    assert.equal(server.headersTimeout, 30000);
+    process.env.REQUEST_TIMEOUT_MS = '7200000';
+    t.after(() => { delete process.env.REQUEST_TIMEOUT_MS; });
+    const other = await setup(t);
+    assert.equal(other.server.requestTimeout, 7200000);
+});
+
+httpTest('an idle upload is stopped with 408 and frees its slot', async ({ pendingUpload, mock, app, dataDir }) => {
+    const pending = pendingUpload();
+    const result = await pending.response;
+    assert.match(json(result, 408).message, /veri gelmediği/);
+    assert.equal(await mock.closed, false);
+    assert.equal(app.limiter.stats().uploads, 0);
+    assert.deepEqual(await fs.readdir(dataDir), []);
+}, { uploadIdleTimeoutMs: 150 });
+
+httpTest('a trickling upload below the minimum speed is stopped with 408', async ({ pendingUpload, app }) => {
+    const pending = pendingUpload();
+    const trickle = setInterval(() => pending.req.write('x'), 20); // never idle, ~50 B/s
+    try {
+        assert.match(json(await pending.response, 408).message, /çok yavaş/);
+    } finally {
+        clearInterval(trickle);
+    }
+    assert.equal(app.limiter.stats().uploads, 0);
+}, { uploadIdleTimeoutMs: 5000, uploadMinRateWindowMs: 300, uploadMinBytesPerSec: 100000 });
+
+httpTest('a client pause longer than the upstream timeout does not fail the upload', async ({ pendingUpload, request, mock }) => {
+    const pending = pendingUpload();
+    await mock.started;
+    await sleep(500);
+    const { data } = json(await pending.finish());
+    assert.equal(check(await request('/d/' + data.id)).body.length, 2048);
+}, { upstreamTimeoutMs: 100, uploadIdleTimeoutMs: 5000 });
+
+httpTest('a storage service that never answers still times out with 502', async ({ post, mock, app }) => {
+    mock.respond = () => {};
+    check(await post(form(filePart(largeFile))), 502);
+    assert.equal(app.limiter.stats().uploads, 0);
+}, { upstreamTimeoutMs: 150 });
+
+// ---------------------------------------------------------------------------
+// Rate limits
+// ---------------------------------------------------------------------------
+
+httpTest('slug check, preview and HEAD download share one per-IP limit', async ({ upload, request, app }) => {
+    const id = await upload();
+    const from = ip => ({ headers: { 'X-Real-IP': ip } });
+    const a = from('203.0.113.1');
+    check(await request('/api/slug/' + id, a));
+    check(await request('/f/' + id, a));
+    check(await request('/d/' + id, { ...a, method: 'HEAD' }));
+
+    const slug = await request('/api/slug/' + id, a);
+    assert.equal(json(slug, 429).status, 'error');
+    const preview = check(await request('/f/' + id, a), 429);
+    assert.match(preview.headers['content-type'], /^text\/html/);
+    assert.doesNotMatch(preview.body.toString(), new RegExp(filename));
+    const head = check(await request('/d/' + id, { ...a, method: 'HEAD' }), 429);
+    const alias = check(await request('/api/download/' + id, { ...a, method: 'HEAD' }), 429);
+    for (const blocked of [slug, preview, head, alias]) {
+        const wait = Number(blocked.headers['retry-after']);
+        assert.ok(wait >= 1 && wait <= 60, `Retry-After: ${wait}`);
+    }
+
+    // Real downloads have their own budget; other visitors are unaffected.
+    assert.deepEqual(check(await request('/d/' + id, a)).body, largeFile);
+    check(await request('/f/' + id, from('203.0.113.2')));
+    assert.equal(app.lookupRateLimiter.size, 2);
+}, { lookupRateLimitMax: 3, trustProxy: true });
+
+httpTest('"busy" answers do not use up the upload rate limit', async ({ pendingUpload, post, mock }) => {
+    const body = form(filePart(Buffer.of(42)));
+    const pending = pendingUpload();
+    await mock.started;
+    for (let i = 0; i < 5; i++) check(await post(body), 503);
+    check(await pending.finish());
+    check(await post(body));
+    check(await post(body), 429);
+}, { maxConcurrentUploads: 1, uploadRateLimitMax: 2 });
+
+httpTest('a client that sends its whole body before reading still receives 429 and Retry-After', async ({ post, port }) => {
+    check(await post(form(filePart(Buffer.of(42)))));
+    const body = form(filePart(Buffer.alloc(16 * 1024 * 1024)));
+    const socket = net.connect(port, host);
+    socket.pause();
+    // Rejects (EPIPE / ECONNRESET) if the server slams the connection shut.
+    await new Promise((resolve, reject) => {
+        socket.on('error', reject);
+        socket.write(`POST /api/upload HTTP/1.1\r\nHost: x\r\nContent-Type: ${formHeaders['Content-Type']}\r\n` +
+            `Content-Length: ${body.length}\r\n\r\n`);
+        socket.write(body, resolve);
+    });
+    let text = '';
+    for await (const chunk of socket) text += chunk;
+    assert.match(text, /^HTTP\/1\.1 429 /);
+    assert.match(text, /\r\nRetry-After: \d+\r\n/);
+}, { uploadRateLimitMax: 1 });
+
+// ---------------------------------------------------------------------------
+// Health and self-hosted assets
+// ---------------------------------------------------------------------------
+
+httpTest('healthz reports 503 while the data directory is not writable', async ({ request, dataDir, app }) => {
+    assert.deepEqual(json(await request('/healthz')), { status: 'ok', checks: { data: 'ok' } });
+    assert.deepEqual(await fs.readdir(dataDir), []); // the probe cleans up
+    await fs.rm(dataDir, { recursive: true });
+    const broken = await request('/healthz');
+    assert.deepEqual(json(broken, 503), { status: 'error', checks: { data: 'not_writable' } });
+    assert.equal(broken.body.includes(dataDir), false);
+    check(await request('/healthz', { method: 'HEAD' }), 503);
+    await fs.mkdir(dataDir);
+    json(await request('/healthz'));
+    assert.equal(app.limiter.stats().total, 0);
+});
+
+httpTest('healthz probes the disk at most once per cache period', async ({ request, dataDir }) => {
+    json(await request('/healthz'));
+    await fs.rm(dataDir, { recursive: true });
+    json(await request('/healthz')); // cached
+}, { healthCacheMs: 60000 });
+
+httpTest('pages load nothing from third parties and use no inline script or style', async ({ request, upload }) => {
+    const id = await upload();
+    for (const [url, status] of [['/', 200], ['/f/' + id, 200], ['/f/missing', 404]]) {
+        const page = check(await request(url), status);
+        const csp = page.headers['content-security-policy'];
+        assert.doesNotMatch(csp, /https?:|unsafe-|\*/);
+        const html = page.body.toString();
+        assert.doesNotMatch(html, /<style|\sstyle=|\son\w+=/i);
+        const assets = [...html.matchAll(/<(?:script|link)\b[^>]*?(?:src|href)="([^"]+)"/g)].map(m => m[1]);
+        assert.ok(assets.length >= 4);
+        for (const asset of assets) {
+            assert.doesNotMatch(asset, /^(?:https?:)?\/\//);
+            check(await request(new URL(asset, 'http://localhost/').pathname));
+        }
+    }
+    const css = check(await request('/vendor/fonts/fonts.css'));
+    assert.match(css.headers['cache-control'], /max-age=3600/);
+    const fonts = [...css.body.toString().matchAll(/url\("([^"]+)"\)/g)].map(m => m[1]);
+    assert.equal(fonts.length, 4);
+    for (const font of fonts) {
+        const result = check(await request('/vendor/fonts/' + font));
+        assert.equal(result.headers['content-type'], 'font/woff2');
+        assert.match(result.headers['cache-control'], /immutable/);
+        assert.equal(result.body.toString('latin1', 0, 4), 'wOF2');
+    }
+});
+
+// Same SHA-384 digests as the SRI attributes used when these came from a CDN.
+for (const [file, sha384] of [
+    ['lucide-1.21.0.min.js', 'xphWpUp6pRlNpM8BxCtyoW96oteA0kPxUX0VP6V32gICuE4ViDFBfaoyj5BS7M4w'],
+    ['qrious-4.0.2.min.js', 'Dr98ddmUw2QkdCarNQ+OL7xLty7cSxgR0T7v1tq4UErS/qLV0132sBYTolRAFuOV']
+]) {
+    httpTest(`vendored ${file} is the unmodified upstream release`, async ({ request }) => {
+        const { body, headers } = check(await request('/vendor/' + file));
+        assert.equal(crypto.createHash('sha384').update(body).digest('base64'), sha384);
+        assert.match(headers['cache-control'], /immutable/);
+    });
+}
