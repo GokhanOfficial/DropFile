@@ -15,14 +15,10 @@
     <meta name="twitter:title" content="DropFile | Güvenli ve Geçici Dosya Paylaşımı">
     <meta name="twitter:description" content="Dosyalarınızı geçici ve sunucu tarafında şifreli şekilde paylaşın.">
     <meta name="twitter:image" content="{{OG_IMAGE}}">
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <!-- Lucide Icons -->
-    <script src="https://unpkg.com/lucide@1.21.0/dist/umd/lucide.min.js" integrity="sha384-xphWpUp6pRlNpM8BxCtyoW96oteA0kPxUX0VP6V32gICuE4ViDFBfaoyj5BS7M4w" crossorigin="anonymous"></script>
-    <!-- QRious for QR Code generation -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js" integrity="sha384-Dr98ddmUw2QkdCarNQ+OL7xLty7cSxgR0T7v1tq4UErS/qLV0132sBYTolRAFuOV" crossorigin="anonymous"></script>
+    <!-- Self-hosted third-party assets (see public/vendor) -->
+    <link rel="stylesheet" href="/vendor/fonts/fonts.css">
+    <script src="/vendor/lucide-1.21.0.min.js"></script>
+    <script src="/vendor/qrious-4.0.2.min.js"></script>
     <!-- CSS Stylesheet -->
     <link rel="stylesheet" href="css/style.css">
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
@@ -92,7 +88,7 @@
                 </div>
 
                 <p class="security-note">
-                    <i data-lucide="lock" style="width: 14px; height: 14px; vertical-align: middle; margin-right: 4px;"></i>
+                    <i data-lucide="lock" class="note-icon"></i>
                     Dosyalar sunucuda ChaCha20-Poly1305 ile akış halinde şifrelenir. Depolama hizmetinde yalnızca şifreli kopya tutulur.
                 </p>
             </div>
@@ -125,11 +121,11 @@
 
             <!-- STEP 3: Success Results -->
             <div id="success-step" class="step-content">
-                <div class="success-header">
-                    <div class="success-icon-circle">
+                <div class="success-header" id="success-header">
+                    <div class="success-icon-circle" id="success-icon">
                         <i data-lucide="check-circle" class="success-icon"></i>
                     </div>
-                    <h2>Yükleme Başarılı!</h2>
+                    <h2 id="success-title">Yükleme Başarılı!</h2>
                     <p class="success-subtitle" id="expire-notice">Dosyanız 24 saat içinde silinecektir.</p>
                 </div>
 
@@ -152,6 +148,15 @@
                     </div>
                 </div>
 
+                <!-- Files of the batch that could not be uploaded -->
+                <div class="failed-section" id="failed-section" hidden>
+                    <h3 class="failed-title"><i data-lucide="alert-circle"></i> <span id="failed-title"></span></h3>
+                    <ul class="failed-list" id="failed-list"></ul>
+                    <button type="button" class="btn btn-secondary btn-retry" id="retry-btn">
+                        <i data-lucide="rotate-cw"></i> Tekrar Dene
+                    </button>
+                </div>
+
                 <button type="button" class="btn btn-primary btn-reset" id="reset-btn">
                     <i data-lucide="plus-circle"></i> Yeni Dosya Yükle
                 </button>
@@ -169,6 +174,7 @@
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
     <!-- JavaScript Bundle -->
+    <script src="js/retry.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

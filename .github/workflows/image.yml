@@ -3,6 +3,8 @@ name: image
 # Image GitHub'da derlenir ve GHCR registry'sine basılır; sunucu derlemez, sistem Watchtower'ı çeker.
 # - main'e kod değişikliği geldiğinde: yeni image (latest + sha etiketi)
 # - aylık: önbelleksiz yeniden derleme, taban image ve işletim sistemi paketleri tazelenir
+# Kapı (bütün tetikleyicilerde): npm test geçmeden derleme başlamaz; derlenen image /healthz
+# smoke kontrolünden geçmeden hiçbir etiket basılmaz. Basılan, kontrol edilen image'ın aynısıdır.
 on:
   push:
     paths-ignore: ['**.md', 'docs/**', '.github/dependabot.yml']
@@ -13,14 +15,26 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: image-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26 # Dockerfile ile aynı ana sürüm
+      - run: npm ci && npm test
+
   build:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -60,8 +74,24 @@ jobs:
           platforms: linux/amd64
           pull: true
           no-cache: ${{ github.event_name == 'schedule' }}
-          push: ${{ steps.push.outputs.ok == 'true' }}
+          load: true # yerel Docker'a yükle; push aşağıda, smoke kontrolünden sonra
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+      - name: Smoke kontrolü
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: .github/scripts/smoke.sh "$(head -1 <<<"$TAGS")"
+
+      - name: GHCR'a bas
+        if: steps.push.outputs.ok == 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          while read -r tag; do
+            docker push "$tag"
+          done <<<"$TAGS"

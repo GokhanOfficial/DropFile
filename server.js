@@ -20,6 +20,8 @@ const {
     isValidChunkSize
 } = require('./lib/crypto-stream');
 const { ConcurrencyLimiter, RateLimiter, getClientIp, isPrivateIp, normalizeIp } = require('./lib/concurrency');
+const { KeyedLock } = require('./lib/keyed-lock');
+const { watchUpload } = require('./lib/upload-guard');
 
 const PORT = parseInt(process.env.PORT, 10) || 9392;
 
@@ -27,6 +29,7 @@ const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
@@ -59,10 +62,19 @@ const MAX_UPSTREAM_JSON_BYTES = 64 * 1024;
 const MAX_HTML_BYTES = 256 * 1024;
 const MAX_FILENAME_LENGTH = 255;
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30 * 60 * 1000;
+const HEADERS_TIMEOUT_MS = 30 * 1000;
+const DEFAULT_UPLOAD_IDLE_TIMEOUT_MS = 60 * 1000;
+const DEFAULT_UPLOAD_MIN_BYTES_PER_SEC = 4096;
+const DEFAULT_UPLOAD_MIN_RATE_WINDOW_MS = 120 * 1000;
+const REJECT_LINGER_MS = 5000;
+const DEFAULT_HEALTH_CACHE_MS = 5000;
+const TOO_MANY_LOOKUPS = 'Çok fazla istek gönderildi. Lütfen daha sonra tekrar deneyin.';
+
 const MIME_PATTERN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/i;
 const HOST_PATTERN = /^(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/i;
 
-const LUCIDE_SCRIPT = '<script src="https://unpkg.com/lucide@1.21.0/dist/umd/lucide.min.js" integrity="sha384-xphWpUp6pRlNpM8BxCtyoW96oteA0kPxUX0VP6V32gICuE4ViDFBfaoyj5BS7M4w" crossorigin="anonymous"></script>';
+const LUCIDE_SCRIPT = '<script src="/vendor/lucide-1.21.0.min.js"></script>';
 const ICONS_INIT_SCRIPT = '<script src="/js/icons-init.js" defer></script>';
 
 // ---------------------------------------------------------------------------
@@ -159,6 +171,14 @@ function pickInt(...values) {
     return undefined;
 }
 
+// Like pickInt, but 0 is meaningful ("disabled").
+function pickNonNegativeInt(option, envName, fallback) {
+    for (const v of [option, parseInt(process.env[envName], 10)]) {
+        if (Number.isInteger(v) && v >= 0) return v;
+    }
+    return fallback;
+}
+
 function setSecurityHeaders(contentType) {
     const headers = {
         'X-Content-Type-Options': 'nosniff',
@@ -169,9 +189,9 @@ function setSecurityHeaders(contentType) {
     if (contentType && String(contentType).startsWith('text/html')) {
         headers['Content-Security-Policy'] = [
             "default-src 'self'",
-            "script-src 'self' https://unpkg.com https://cdnjs.cloudflare.com",
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-            "font-src 'self' https://fonts.gstatic.com",
+            "script-src 'self'",
+            "style-src 'self'",
+            "font-src 'self'",
             "img-src 'self' data:",
             "connect-src 'self'",
             "object-src 'none'",
@@ -198,6 +218,32 @@ function sendJson(res, status, data, extraHeaders = {}) {
         ...extraHeaders
     });
     res.end(body);
+}
+
+// Refuse an upload without reading it. The full response goes out at once, but
+// the socket keeps draining the body for a moment: closing with unread data
+// makes the kernel send a reset, and the client (or the proxy) may then lose
+// the status and Retry-After it needs.
+function rejectUpload(req, res, status, message, retryAfterSeconds) {
+    const body = JSON.stringify({ status: 'error', message });
+    res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+        ...setSecurityHeaders('application/json'),
+        'Retry-After': String(retryAfterSeconds),
+        Connection: 'close'
+    });
+    res.write(body);
+    const finish = () => {
+        clearTimeout(timer);
+        res.end();
+    };
+    const timer = setTimeout(finish, REJECT_LINGER_MS);
+    res.on('close', () => clearTimeout(timer));
+    req.on('error', () => {});
+    req.on('end', finish);
+    req.resume();
 }
 
 function sendText(res, status, text, extraHeaders = {}) {
@@ -261,9 +307,7 @@ function pageShell(title, mainContent) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>${escapeHtml(title)} | DropFile</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/vendor/fonts/fonts.css">
     ${LUCIDE_SCRIPT}
     <link rel="stylesheet" href="/css/style.css">
 </head>
@@ -300,7 +344,8 @@ function renderNotFoundPage(res, opts = {}) {
             { icon: 'clock', text: 'Seçilen saklama süresi dolmuş olabilir' },
             { icon: 'trash-2', text: 'Dosya kalıcı olarak silinmiş olabilir' },
             { icon: 'link-2-off', text: 'Link hatalı veya eksik olabilir' }
-        ]
+        ],
+        headers = {}
     } = opts;
 
     const reasonsHtml = Array.isArray(reasons) && reasons.length
@@ -327,12 +372,12 @@ function renderNotFoundPage(res, opts = {}) {
             </a>
 
             <p class="security-note">
-                <i data-lucide="shield-check" style="width: 14px; height: 14px; vertical-align: middle; margin-right: 4px;"></i>
+                <i data-lucide="shield-check" class="note-icon"></i>
                 Güvenliğiniz için dosyalar belirli süre sonunda otomatik olarak silinir.
             </p>
         </section>
 `;
-    sendHtml(res, statusCode, pageShell(title, main), { 'Cache-Control': 'no-store' });
+    sendHtml(res, statusCode, pageShell(title, main), { 'Cache-Control': 'no-store', ...headers });
 }
 
 function renderPreviewPage(res, id, record) {
@@ -370,7 +415,7 @@ function renderPreviewPage(res, id, record) {
             </a>
 
             <p class="security-note">
-                <i data-lucide="lock" style="width: 14px; height: 14px; vertical-align: middle; margin-right: 4px;"></i>
+                <i data-lucide="lock" class="note-icon"></i>
                 Dosya sunucu tarafında ChaCha20-Poly1305 ile şifreli olarak tutulur; indirme sırasında doğrulanarak çözülür.
             </p>
         </section>
@@ -438,6 +483,17 @@ function createAppServer(options = {}) {
         max: pickInt(options.downloadRateLimitMax, envInt('DOWNLOAD_RATE_LIMIT_MAX')) || 120,
         windowMs: rateLimitWindowMs
     });
+    // Cheap metadata lookups (slug check, preview page, HEAD download) share one
+    // budget: each of them reveals whether a guessable custom link exists.
+    const lookupRateLimiter = new RateLimiter({
+        max: pickInt(options.lookupRateLimitMax, envInt('LOOKUP_RATE_LIMIT_MAX')) || 120,
+        windowMs: rateLimitWindowMs
+    });
+    const requestTimeoutMs = pickInt(options.requestTimeoutMs, envInt('REQUEST_TIMEOUT_MS')) || DEFAULT_REQUEST_TIMEOUT_MS;
+    const uploadIdleTimeoutMs = pickInt(options.uploadIdleTimeoutMs, envInt('UPLOAD_IDLE_TIMEOUT_MS')) || DEFAULT_UPLOAD_IDLE_TIMEOUT_MS;
+    const uploadMinBytesPerSec = pickNonNegativeInt(options.uploadMinBytesPerSec, 'UPLOAD_MIN_BYTES_PER_SEC', DEFAULT_UPLOAD_MIN_BYTES_PER_SEC);
+    const uploadMinRateWindowMs = pickInt(options.uploadMinRateWindowMs, envInt('UPLOAD_MIN_RATE_WINDOW_MS')) || DEFAULT_UPLOAD_MIN_RATE_WINDOW_MS;
+    const healthCacheMs = pickNonNegativeInt(options.healthCacheMs, 'HEALTH_CACHE_MS', DEFAULT_HEALTH_CACHE_MS);
     const cleanupIntervalMs = options.cleanupIntervalMs !== undefined
         ? options.cleanupIntervalMs
         : 60 * 1000;
@@ -509,7 +565,17 @@ function createAppServer(options = {}) {
         return path.join(dataDir, `${id}.json`);
     }
 
-    async function saveFileRecord(id, record) {
+    // Every change to <id>.json runs under this per-id lock. "Is it expired?"
+    // and the unlink that follows are separate syscalls; without the lock a
+    // second claim or the cleanup could delete a record created in between.
+    // Atomic within this process only: do not share data/ between instances.
+    const recordLock = new KeyedLock();
+
+    function saveFileRecord(id, record) {
+        return recordLock.run(id, () => writeFileRecord(id, record));
+    }
+
+    async function writeFileRecord(id, record) {
         const finalPath = getMetadataPath(id);
         const tmpPath = path.join(dataDir, `.${id}.${crypto.randomBytes(6).toString('hex')}.tmp`);
         try {
@@ -524,7 +590,11 @@ function createAppServer(options = {}) {
     // Create the record only if no live record holds this id. Used for
     // user-chosen slugs so one upload can never overwrite another's link.
     // An expired record under the same id is replaced.
-    async function createFileRecordExclusive(id, record) {
+    function createFileRecordExclusive(id, record) {
+        return recordLock.run(id, () => claimFileRecord(id, record));
+    }
+
+    async function claimFileRecord(id, record) {
         const finalPath = getMetadataPath(id);
         const body = JSON.stringify(record, null, 2);
         const tmpPath = path.join(dataDir, `.${id}.${crypto.randomBytes(6).toString('hex')}.tmp`);
@@ -652,15 +722,17 @@ function createAppServer(options = {}) {
                         continue;
                     }
                     if (!file.endsWith('.json')) continue;
-                    let remove = false;
-                    try {
-                        const payload = JSON.parse(await fsp.readFile(filePath, 'utf-8'));
-                        remove = !payload || typeof payload.expiresAt !== 'number' || now > payload.expiresAt;
-                    } catch (err) {
-                        if (err.code === 'ENOENT') continue;
-                        remove = true; // corrupt JSON
-                    }
-                    if (remove) await fsp.unlink(filePath);
+                    await recordLock.run(file.slice(0, -'.json'.length), async () => {
+                        let remove = false;
+                        try {
+                            const payload = JSON.parse(await fsp.readFile(filePath, 'utf-8'));
+                            remove = !payload || typeof payload.expiresAt !== 'number' || now > payload.expiresAt;
+                        } catch (err) {
+                            if (!(err instanceof SyntaxError)) throw err; // unreadable is not corrupt
+                            remove = true;
+                        }
+                        if (remove) await fsp.unlink(filePath);
+                    });
                 } catch (err) {
                     if (err.code !== 'ENOENT') console.error(`TTL cleanup error for ${file}:`, err.code || err.message);
                 }
@@ -668,6 +740,38 @@ function createAppServer(options = {}) {
         } finally {
             cleanupRunning = false;
         }
+    }
+
+    // ----- Health -----------------------------------------------------------
+
+    // A real write, because access(2) says nothing about a full disk. The
+    // result is cached so that public /healthz traffic cannot hammer the disk.
+    let healthProbe = null; // { at, result: Promise<boolean> }
+    let dataWasWritable = true;
+
+    async function probeDataDir() {
+        const probePath = path.join(dataDir, `.healthz.${crypto.randomBytes(6).toString('hex')}.tmp`);
+        let error = null;
+        try {
+            await fsp.writeFile(probePath, 'ok', { mode: 0o600, flag: 'wx' });
+        } catch (err) {
+            error = err;
+        }
+        await fsp.unlink(probePath).catch((err) => {
+            if (!error) error = err;
+        });
+        if (error && dataWasWritable) console.error('Data directory is not writable:', error.code || error.message);
+        if (!error && !dataWasWritable) console.log('Data directory is writable again');
+        dataWasWritable = !error;
+        return !error;
+    }
+
+    function isDataDirWritable() {
+        const now = performance.now();
+        if (!healthProbe || now - healthProbe.at >= healthCacheMs) {
+            healthProbe = { at: now, result: probeDataDir() };
+        }
+        return healthProbe.result;
     }
 
     // ----- Upstream download ------------------------------------------------
@@ -797,24 +901,20 @@ function createAppServer(options = {}) {
     // ----- Handlers ---------------------------------------------------------
 
     function handleUpload(req, res) {
-        const ip = getClientIp(req, trustProxy);
-        const rate = uploadRateLimiter.hit(ip);
-        if (!rate.allowed) {
-            sendJson(res, 429, {
-                status: 'error',
-                message: 'Çok fazla yükleme isteği. Lütfen daha sonra tekrar deneyin.'
-            }, { 'Retry-After': String(rate.retryAfterSeconds), Connection: 'close' });
-            return;
-        }
+        // Slot first: a client that politely retries after "busy" must not
+        // burn its rate-limit budget on uploads that never started.
         const slot = limiter.acquire('upload');
         if (!slot.acquired) {
-            sendJson(res, 503, {
-                status: 'error',
-                message: 'Sunucu şu anda yoğun. Lütfen birkaç saniye sonra tekrar deneyin.'
-            }, { 'Retry-After': '10', Connection: 'close' });
+            rejectUpload(req, res, 503, 'Sunucu şu anda yoğun. Lütfen birkaç saniye sonra tekrar deneyin.', 10);
             return;
         }
         const release = slot.release;
+        const rate = uploadRateLimiter.hit(getClientIp(req, trustProxy));
+        if (!rate.allowed) {
+            release();
+            rejectUpload(req, res, 429, 'Çok fazla yükleme isteği. Lütfen daha sonra tekrar deneyin.', rate.retryAfterSeconds);
+            return;
+        }
         res.on('finish', release);
         res.on('close', release);
         req.on('error', release);
@@ -851,6 +951,16 @@ function createAppServer(options = {}) {
         let upstreamEnded = false;
         let busboyFinished = false;
         const busboyWaiters = [];
+        const stopWatching = watchUpload(req, {
+            idleMs: uploadIdleTimeoutMs,
+            minBytesPerSec: uploadMinBytesPerSec,
+            windowMs: uploadMinRateWindowMs,
+            isBackpressured: () => busboy.writableNeedDrain,
+            onStall: (reason) => fail(408, reason === 'idle'
+                ? 'Bağlantıdan uzun süre veri gelmediği için yükleme durduruldu.'
+                : 'Bağlantı çok yavaş olduğu için yükleme durduruldu.', new Error(`Client upload ${reason}`))
+        });
+        res.on('close', stopWatching);
 
         function abortUpstream() {
             if (upstreamReq && !upstreamReq.destroyed) upstreamReq.destroy();
@@ -859,6 +969,7 @@ function createAppServer(options = {}) {
         function fail(status, message, logErr) {
             if (done) return;
             done = true;
+            stopWatching();
             if (logErr) console.error(`Upload ${id} failed:`, logErr && logErr.message ? logErr.message : logErr);
             abortUpstream();
             if (encryptStream && !encryptStream.destroyed) {
@@ -875,6 +986,7 @@ function createAppServer(options = {}) {
         function onBusboyDone() {
             if (busboyFinished) return;
             busboyFinished = true;
+            stopWatching();
             if (!done && !fileSeen) {
                 fail(400, 'Yüklenecek dosya bulunamadı.');
                 return;
@@ -978,7 +1090,25 @@ function createAppServer(options = {}) {
                     handleUpstreamResult(resp.statusCode || 0, text, sink.ttlSeconds);
                 });
             });
-            r.setTimeout(upstreamTimeoutMs, () => r.destroy(new Error('Upstream timeout')));
+            // The upload to the storage service runs at the client's pace, so
+            // a quiet socket only counts as an upstream timeout while we are
+            // waiting for the service: connecting, unflushed data or response.
+            r.on('socket', (socket) => {
+                const onTimeout = () => {
+                    if (socket.connecting || upstreamEnded || r.writableNeedDrain) {
+                        r.destroy(new Error('Upstream timeout'));
+                    } else {
+                        socket.setTimeout(upstreamTimeoutMs);
+                    }
+                };
+                socket.setTimeout(upstreamTimeoutMs);
+                socket.on('timeout', onTimeout);
+                // The socket may go back to the keep-alive pool.
+                r.on('close', () => {
+                    socket.removeListener('timeout', onTimeout);
+                    socket.setTimeout(0);
+                });
+            });
             r.on('error', (err) => {
                 if (!sink.destroyed) sink.destroy(err);
                 fail(502, 'Dosya depolama servisine yüklenemedi.', err);
@@ -1118,15 +1248,13 @@ function createAppServer(options = {}) {
 
     async function handleDownload(req, res, id) {
         const isHead = req.method === 'HEAD';
-        if (!isHead) {
-            const rate = downloadRateLimiter.hit(getClientIp(req, trustProxy));
-            if (!rate.allowed) {
-                sendJson(res, 429, {
-                    status: 'error',
-                    message: 'Çok fazla indirme isteği. Lütfen daha sonra tekrar deneyin.'
-                }, { 'Retry-After': String(rate.retryAfterSeconds) });
-                return;
-            }
+        const rate = (isHead ? lookupRateLimiter : downloadRateLimiter).hit(getClientIp(req, trustProxy));
+        if (!rate.allowed) {
+            sendJson(res, 429, {
+                status: 'error',
+                message: isHead ? TOO_MANY_LOOKUPS : 'Çok fazla indirme isteği. Lütfen daha sonra tekrar deneyin.'
+            }, { 'Retry-After': String(rate.retryAfterSeconds) });
+            return;
         }
 
         const { record, expired } = await loadFileRecord(id);
@@ -1263,6 +1391,18 @@ function createAppServer(options = {}) {
     }
 
     async function handlePreview(req, res, id) {
+        const rate = lookupRateLimiter.hit(getClientIp(req, trustProxy));
+        if (!rate.allowed) {
+            renderNotFoundPage(res, {
+                statusCode: 429,
+                title: 'Çok Fazla İstek',
+                message: TOO_MANY_LOOKUPS,
+                iconName: 'timer',
+                reasons: null,
+                headers: { 'Retry-After': String(rate.retryAfterSeconds) }
+            });
+            return;
+        }
         const { record, expired } = await loadFileRecord(id);
         if (expired) {
             renderNotFoundPage(res, {
@@ -1346,7 +1486,11 @@ function createAppServer(options = {}) {
         }
 
         headers['Content-Length'] = stat.size;
-        headers['Cache-Control'] = 'public, max-age=3600';
+        // Vendored files carry their version in the name and never change.
+        const versioned = filePath.startsWith(path.join(publicDir, 'vendor') + path.sep) && (ext === '.js' || ext === '.woff2');
+        headers['Cache-Control'] = versioned
+            ? 'public, max-age=31536000, immutable'
+            : 'public, max-age=3600';
         if (req.method === 'HEAD') {
             res.writeHead(200, headers);
             res.end();
@@ -1365,6 +1509,11 @@ function createAppServer(options = {}) {
     }
 
     async function handleSlugCheck(req, res, rawSlug) {
+        const rate = lookupRateLimiter.hit(getClientIp(req, trustProxy));
+        if (!rate.allowed) {
+            sendJson(res, 429, { status: 'error', message: TOO_MANY_LOOKUPS }, { 'Retry-After': String(rate.retryAfterSeconds) });
+            return;
+        }
         let slug;
         try {
             slug = normalizeSlug(decodeURIComponent(rawSlug));
@@ -1395,7 +1544,11 @@ function createAppServer(options = {}) {
 
         if (urlPath === '/healthz') {
             if (method !== 'GET' && method !== 'HEAD') return methodNotAllowed(res, 'GET, HEAD');
-            sendJson(res, 200, { status: 'ok' });
+            const writable = await isDataDirWritable();
+            sendJson(res, writable ? 200 : 503, {
+                status: writable ? 'ok' : 'error',
+                checks: { data: writable ? 'ok' : 'not_writable' }
+            });
             return;
         }
 
@@ -1444,6 +1597,9 @@ function createAppServer(options = {}) {
         });
     });
 
+    server.requestTimeout = requestTimeoutMs;
+    server.headersTimeout = Math.min(HEADERS_TIMEOUT_MS, requestTimeoutMs);
+
     server.cleanupTimer = null;
     if (Number.isInteger(cleanupIntervalMs) && cleanupIntervalMs > 0) {
         server.on('listening', () => {
@@ -1471,11 +1627,16 @@ function createAppServer(options = {}) {
             allowedDownloadHosts,
             trustProxy,
             publicBaseUrl,
-            upstreamTimeoutMs
+            upstreamTimeoutMs,
+            requestTimeoutMs,
+            uploadIdleTimeoutMs,
+            uploadMinBytesPerSec,
+            uploadMinRateWindowMs
         },
         limiter,
         uploadRateLimiter,
         downloadRateLimiter,
+        lookupRateLimiter,
         runCleanup,
         loadFileRecord,
         saveFileRecord,
@@ -1507,9 +1668,6 @@ module.exports = {
 
 if (require.main === module) {
     const server = createAppServer();
-    server.headersTimeout = 30000;
-    server.requestTimeout = 300000;
-
     server.listen(PORT, '0.0.0.0', () => {
         console.log(`Server is running at http://localhost:${PORT}`);
     });

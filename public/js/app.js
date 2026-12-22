@@ -25,6 +25,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const resultsLayout = document.querySelector('.results-layout');
     const copyAllBtn = document.getElementById('copy-all-btn');
     const resetBtn = document.getElementById('reset-btn');
+    const successHeader = document.getElementById('success-header');
+    const successIcon = document.getElementById('success-icon');
+    const successTitle = document.getElementById('success-title');
+    const failedSection = document.getElementById('failed-section');
+    const failedTitle = document.getElementById('failed-title');
+    const failedList = document.getElementById('failed-list');
+    const retryBtn = document.getElementById('retry-btn');
     const qrCanvas = document.getElementById('qr-code');
 
     const slugInput = document.getElementById('slug-input');
@@ -37,12 +44,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const MAX_FILE_SIZE = 100 * 1024 * 1024;
 
     // Upload queue state
-    let uploadQueue = [];        // validated files awaiting upload
-    let uploadIndex = 0;         // index of currently uploading file
-    let results = [];            // completed uploads: {name, size, directUrl, previewUrl}
+    let uploadQueue = [];        // items awaiting upload: {order, file, slug, retries}
+    let uploadIndex = 0;         // index of currently uploading item
+    let results = [];            // completed uploads: {order, name, size, directUrl, previewUrl}
+    let failures = [];           // items that gave up, plus {message, slugTaken}
+    let batchExpire = { seconds: '', label: '' };
     let currentXHR = null;
-    let retryTimer;
-    let batchSlug = '';          // custom link base for the current batch
+    let retryTimer;              // pause before the next file, or Retry-After countdown tick
     let activeStep = uploadStep;
 
     // Custom link (slug) state
@@ -256,28 +264,30 @@ document.addEventListener('DOMContentLoaded', () => {
             slugInput.focus();
             return;
         }
-        batchSlug = slug;
 
         // Start a fresh batch
-        uploadQueue = valid;
+        uploadQueue = valid.map((file, order) => ({ order, file, slug: slugForIndex(slug, order), retries: 0 }));
         uploadIndex = 0;
         results = [];
+        failures = [];
+        batchExpire = {
+            seconds: expireSelect.value,
+            // "24 Saat (1 Gün) — Varsayılan" -> "24 Saat (1 Gün)"
+            label: expireSelect.options[expireSelect.selectedIndex].text.replace(/\s*—\s*Varsayılan\s*$/, '')
+        };
 
-        const expireSeconds = expireSelect.value;
-        // "24 Saat (1 Gün) — Varsayılan" -> "24 Saat (1 Gün)"
-        const expireLabel = expireSelect.options[expireSelect.selectedIndex].text.replace(/\s*—\s*Varsayılan\s*$/, '');
-
-        startNextUpload(expireSeconds, expireLabel);
+        startNextUpload();
     }
 
-    function startNextUpload(expireSeconds, expireLabel) {
+    function startNextUpload() {
         if (uploadIndex >= uploadQueue.length) {
             // All done
-            handleBatchComplete(expireLabel);
+            showBatchResults();
             return;
         }
 
-        const file = uploadQueue[uploadIndex];
+        const item = uploadQueue[uploadIndex];
+        const file = item.file;
 
         // Step transition on first file
         if (uploadIndex === 0) {
@@ -298,14 +308,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Prepare File Data
         const formData = new FormData();
-        if (expireSeconds) {
-            formData.append('expire', expireSeconds);
+        if (batchExpire.seconds) {
+            formData.append('expire', batchExpire.seconds);
         }
         // Text fields before the file so the server can reject a bad or
         // taken slug before the whole file has been sent.
-        const slug = slugForIndex(batchSlug, uploadIndex);
-        if (slug) {
-            formData.append('slug', slug);
+        if (item.slug) {
+            formData.append('slug', item.slug);
         }
         formData.append('file', file);
 
@@ -346,15 +355,13 @@ document.addEventListener('DOMContentLoaded', () => {
             progressSpeed.textContent = processingMessage;
         });
 
-        const failUpload = (message) => {
+        const failUpload = (message, slugTaken = false) => {
             if (currentXHR !== xhr) return;
             showToast(`"${file.name}" yüklenemedi: ${message}`, 'error');
+            failures.push({ ...item, message, slugTaken });
             uploadIndex++;
             currentXHR = null;
-            retryTimer = setTimeout(() => {
-                retryTimer = undefined;
-                startNextUpload(expireSeconds, expireLabel);
-            }, 300);
+            retryTimer = setTimeout(startNextUpload, 300);
         };
 
         xhr.onload = () => {
@@ -362,10 +369,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const response = xhr.response;
             const message = typeof response?.message === 'string' ? response.message : '';
 
-            if (xhr.status < 200 || xhr.status >= 300) {
-                failUpload(message || `Sunucu hatası: ${xhr.status}`);
+            if (DropFileRetry.shouldAutoRetry(xhr.status, item.retries)) {
+                item.retries++;
+                currentXHR = null;
+                waitAndRetry(xhr.status, DropFileRetry.parseRetryAfter(xhr.getResponseHeader('Retry-After')), item.retries);
+            } else if (xhr.status < 200 || xhr.status >= 300) {
+                failUpload(message || `Sunucu hatası: ${xhr.status}`, xhr.status === 409);
             } else if (response?.status === 'success' && response.data?.directUrl) {
                 results.push({
+                    order: item.order,
                     name: file.name,
                     size: file.size,
                     directUrl: response.data.directUrl,
@@ -373,7 +385,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
                 uploadIndex++;
                 currentXHR = null;
-                startNextUpload(expireSeconds, expireLabel);
+                startNextUpload();
             } else {
                 failUpload(message || 'Sunucudan geçersiz yanıt alındı.');
             }
@@ -387,24 +399,67 @@ document.addEventListener('DOMContentLoaded', () => {
         xhr.send(formData);
     }
 
-    function handleBatchComplete(expireLabel) {
-        if (results.length === 0) {
-            // everything failed
-            resetApp();
-            return;
-        }
-        renderResults(expireLabel);
+    // The server asked us to come back later: count down, then send the same
+    // file again. The cancel button stays usable meanwhile.
+    function waitAndRetry(status, seconds, attempt) {
+        const reason = status === 429 ? 'Yükleme sınırına ulaşıldı' : 'Sunucu yoğun';
+        const deadline = Date.now() + seconds * 1000;
+        progressBarFill.style.width = '0%';
+        progressPercent.textContent = '0%';
+        const tick = () => {
+            const left = (deadline - Date.now()) / 1000;
+            if (left <= 0) {
+                startNextUpload();
+                return;
+            }
+            progressSpeed.textContent = `${reason}; ${DropFileRetry.formatWait(left)} sonra tekrar denenecek (${attempt}/${DropFileRetry.MAX_AUTO_RETRIES})`;
+            retryTimer = setTimeout(tick, Math.min(1000, left * 1000));
+        };
+        tick();
+    }
+
+    function showBatchResults() {
+        // A retried file goes back to its original place in the list.
+        results.sort((a, b) => a.order - b.order);
+        failures.sort((a, b) => a.order - b.order);
+        renderResults();
+        renderFailures();
+        refreshIcons();
         showStep(successStep);
     }
+
+    function retryFailures() {
+        if (activeStep !== successStep || failures.length === 0) return;
+        // The same custom link would be refused again; fall back to a random one.
+        uploadQueue = failures.map(({ order, file, slug, slugTaken }) => ({
+            order, file, slug: slugTaken ? '' : slug, retries: 0
+        }));
+        uploadIndex = 0;
+        failures = [];
+        startNextUpload();
+    }
+
+    retryBtn.addEventListener('click', retryFailures);
 
     /* ==========================================================================
        SUCCESS RENDERING (per-file cards)
        ========================================================================== */
-    function renderResults(expireLabel) {
+    function renderResults() {
+        const outcome = failures.length === 0 ? 'success' : results.length > 0 ? 'partial' : 'failed';
+        successHeader.dataset.outcome = outcome;
+        successTitle.textContent = {
+            success: 'Yükleme Başarılı!',
+            partial: 'Bazı Dosyalar Yüklenemedi',
+            failed: 'Yükleme Başarısız'
+        }[outcome];
+        successIcon.innerHTML = `<i data-lucide="${outcome === 'success' ? 'check-circle' : 'alert-circle'}" class="success-icon"></i>`;
+        expireNotice.hidden = results.length === 0;
+        resultsLayout.hidden = results.length === 0;
+
         // Expire notice
         expireNotice.innerHTML = `
-            <i class="clock-icon" data-lucide="clock" style="width: 14px; height: 14px; display: inline; vertical-align: middle; margin-right: 4px;"></i>
-            Bağlantılarınız <strong>${escapeHtml(expireLabel)}</strong> boyunca geçerlidir.
+            <i class="note-icon" data-lucide="clock"></i>
+            Bağlantılarınız <strong>${escapeHtml(batchExpire.label)}</strong> boyunca geçerlidir.
         `;
 
         // Build a card per uploaded file
@@ -454,8 +509,21 @@ document.addEventListener('DOMContentLoaded', () => {
         // "Copy all" only useful with multiple files
         copyAllBtn.style.display = results.length > 1 ? '' : 'none';
 
-        refreshIcons();
         bindCopyButtons();
+    }
+
+    function renderFailures() {
+        failedSection.hidden = failures.length === 0;
+        failedTitle.textContent = `Yüklenemeyen dosyalar (${failures.length})`;
+        failedList.innerHTML = failures.map(f => `
+            <li class="failed-item">
+                <div class="failed-item-header">
+                    <span class="result-card-name" title="${escapeHtml(f.file.name)}">${escapeHtml(f.file.name)}</span>
+                    <span class="result-card-size">${formatBytes(f.file.size)}</span>
+                </div>
+                <p class="failed-reason">${escapeHtml(f.message)}${f.slugTaken ? ' Tekrar denerseniz rastgele bir bağlantı kullanılır.' : ''}</p>
+            </li>
+        `).join('');
     }
 
     /* ==========================================================================
@@ -537,30 +605,42 @@ document.addEventListener('DOMContentLoaded', () => {
        CANCEL & RESET
        ========================================================================== */
     cancelBtn.addEventListener('click', () => {
-        resetApp();
+        if (results.length > 0) {
+            // Links that already exist must not be lost with the rest.
+            stopCurrentUpload();
+            failures.push(...uploadQueue.slice(uploadIndex).map(item => ({ ...item, message: 'Yükleme iptal edildi.', slugTaken: false })));
+            showBatchResults();
+        } else {
+            resetApp();
+        }
         showToast('Yükleme iptal edildi.', 'error');
     });
 
     resetBtn.addEventListener('click', resetApp);
 
-    function resetApp() {
+    function stopCurrentUpload() {
         clearTimeout(retryTimer);
         retryTimer = undefined;
         const xhr = currentXHR;
         currentXHR = null;
         xhr?.abort();
+    }
+
+    function resetApp() {
+        stopCurrentUpload();
         // Clear state
         const hadResults = results.length > 0;
         uploadQueue = [];
         uploadIndex = 0;
         results = [];
-        batchSlug = '';
+        failures = [];
         fileInput.value = '';
         // A used custom link is now taken: clear it after a successful batch,
         // otherwise re-check (e.g. after a cancel).
         if (hadResults) slugInput.value = '';
         validateSlug();
         resultsList.innerHTML = '';
+        failedList.innerHTML = '';
         progressCounter.innerHTML = '';
         progressBarFill.style.width = '0%';
         progressPercent.textContent = '0%';
