@@ -1,17 +1,38 @@
-# DropFile - Geçici Dosya Paylaşım Platformu
+# <img src="public/favicon.svg" alt="" width="32" height="32"> DropFile
 
-![DropFile Arayüzü](public/preview.png)
+DropFile, hesap açmadan dosya göndermek isteyenler için dosyaları sunucuda şifreleyip süreli bağlantıyla paylaştıran, kendi sunucunuzda çalışan bir web uygulamasıdır.
 
-DropFile, dosyalarınızı geçici olarak paylaşmanızı sağlayan bir web uygulamasıdır. Dosya tarayıcıdan DropFile sunucusuna gider ve sunucu dosyayı akış halinde **ChaCha20-Poly1305** ile şifreleyerek [tmpfiles.org](https://tmpfiles.org) hizmetine iletir. DropFile, bağlantı ve şifreleme meta verisini `data/` dizininde saklar. İndirme sırasında şifreli kopyayı depolama hizmetinden alıp sunucuda çözer.
+![Yükleme ekranı: saklama süresi 24 saat, "yilsonu-sunumu" özel bağlantısı kullanılabilir olarak işaretli, altında dosya bırakma alanı](docs/images/upload.webp)
+
+Dosya tarayıcıdan DropFile sunucusuna gider ve sunucu dosyayı akış halinde **ChaCha20-Poly1305** ile şifreleyerek [tmpfiles.org](https://tmpfiles.org) hizmetine iletir. DropFile, bağlantı ve şifreleme meta verisini `data/` dizininde saklar. İndirme sırasında şifreli kopyayı depolama hizmetinden alıp sunucuda çözer.
 
 ## Özellikler
 
-- 🔒 **Sunucu Tarafında Şifreleme** — Dosyalar aktarım sırasında parçalar halinde işlenir. Bu sayede dosya boyutu büyüse de aktarım başına bellek kullanımı düşük ve sınırlı kalır.
-- 📦 **Çoklu Dosya Yükleme** — Birden fazla dosyayı seçebilir veya sürükleyip bırakabilirsiniz. Dosyalar sırayla yüklenir ve her biri için ayrı bağlantılar üretilir. Dosya başına sınır 100 MB'dır. Sunucu `429` veya `503` dönerse arayüz `Retry-After` süresi kadar bekleyip aynı dosyayı yeniden gönderir (en çok 5 kez). Yüklenemeyen dosyalar sonuç ekranında nedenleriyle listelenir ve **Tekrar Dene** ile yeniden gönderilir.
-- 📱 **Mobil Uyumlu Arayüz** — Koyu tema ve glassmorphism görünümü mobilde ve masaüstünde çalışır.
-- ⏱️ **Bağlantı Süresi** — Bağlantılar 1–48 saat arasında geçerli olabilir. DropFile, seçilen süreyi saniye cinsinden `expire` alanıyla tmpfiles.org'a iletir ve kendi bağlantısının süresini ayrıca uygular. Dosyayı uzakta ne kadar süreyle tutacağını tmpfiles.org belirler.
-- 🔗 **Özel Bağlantı** — İsteğe bağlı olarak `/d/<ad>` ve `/f/<ad>` adresleri seçilebilir (3–64 karakter; harf, rakam, `-`, `_`; harf/rakamla başlayıp biter). Yükleme formunda `slug` alanıyla gönderilir; kullanımdaki bir ad `409` ile reddedilir ve süresi dolmuş kaydın adı yeniden kullanılabilir. Uygunluk: `GET /api/slug/<ad>` → `{ valid, available }`. Birden çok dosyada arayüz `ad`, `ad-2`, `ad-3`… üretir. Özel adlar tahmin edilebilir; hassas dosyalarda rastgele bağlantı önerilir.
-- 🔗 **İndirme ve Önizleme** — Yükleme tamamlandığında doğrudan indirme ve dosya detaylarını gösteren önizleme bağlantıları sunulur. Tek dosya yüklendiğinde QR kod da gösterilir.
+- **Sunucu Tarafında Şifreleme** — Dosyalar aktarım sırasında parçalar halinde işlenir. Bu sayede dosya boyutu büyüse de aktarım başına bellek kullanımı düşük ve sınırlı kalır.
+- **Çoklu Dosya Yükleme** — Birden fazla dosyayı seçebilir veya sürükleyip bırakabilirsiniz. Dosyalar sırayla yüklenir ve her biri için ayrı bağlantılar üretilir. Dosya başına sınır 100 MB'dır. Sunucu `429` veya `503` dönerse arayüz `Retry-After` süresi kadar bekleyip aynı dosyayı yeniden gönderir (en çok 5 kez). Yüklenemeyen dosyalar sonuç ekranında nedenleriyle listelenir ve **Tekrar Dene** ile yeniden gönderilir.
+- **Mobil Uyumlu Arayüz** — Koyu tema ve glassmorphism görünümü mobilde ve masaüstünde çalışır.
+- **Bağlantı Süresi** — Arayüzde 1, 6, 12, 24 (varsayılan) veya 48 saat seçilir; `/api/upload` isteğindeki `expire` alanı 60 saniye ile 48 saat arasındaki değerleri kabul eder. DropFile kendi bağlantısının süresini seçilen değere göre uygular. tmpfiles.org'a ise bu süre 1, 6, 24 veya 48 saatlik bir üst basamağa yuvarlanarak iletilir (örneğin 12 saat için 24 saat). Dosyayı uzakta ne kadar süreyle tutacağını tmpfiles.org belirler.
+- **Özel Bağlantı** — İsteğe bağlı olarak `/d/<ad>` ve `/f/<ad>` adresleri seçilebilir (3–64 karakter; harf, rakam, `-`, `_`; harf/rakamla başlayıp biter). Yükleme formunda `slug` alanıyla gönderilir; kullanımdaki bir ad `409` ile reddedilir ve süresi dolmuş kaydın adı yeniden kullanılabilir. Uygunluk: `GET /api/slug/<ad>` → `{ valid, available }`. Birden çok dosyada arayüz `ad`, `ad-2`, `ad-3`… üretir. Özel adlar tahmin edilebilir; hassas dosyalarda rastgele bağlantı önerilir.
+- **İndirme ve Önizleme** — Yükleme tamamlandığında doğrudan indirme ve dosya detaylarını gösteren önizleme bağlantıları sunulur. Tek dosya yüklendiğinde doğrudan indirme bağlantısının QR kodu da gösterilir. Süresi dolmuş bir önizleme bağlantısı bunu açıkça söyleyen bir sayfa açar.
+
+## Ekran Görüntüleri
+
+Arayüz Türkçedir ve tek (koyu) temalıdır. Görüntülerdeki dosyalar ve alan adı örnektir.
+
+| Yükleme sürerken | Paylaşım bağlantıları |
+| --- | --- |
+| ![Üç dosyadan üçüncüsü yükleniyor: ilerleme çubuğu, hız, kalan süre ve iptal düğmesi](docs/images/upload-progress.webp) | ![Yükleme sonucu: doğrudan indirme ve önizleme bağlantıları, kopyalama düğmeleri ve QR kod](docs/images/share-links.webp) |
+| Birden çok dosya sırayla yüklenir. | Tek dosyada QR kod da gösterilir. |
+
+| İndirme sayfası | Süresi dolmuş bağlantı |
+| --- | --- |
+| ![Önizleme sayfası: dosya adı, boyutu, türü, kalan süre ve indirme düğmesi](docs/images/download-page.webp) | ![Süresi Dolmuş sayfası: açıklama ve ana sayfaya dönüş düğmesi](docs/images/expired-link.webp) |
+| Alıcının gördüğü önizleme sayfası. | Süre dolduktan sonra aynı bağlantı. |
+
+<p align="center">
+  <img src="docs/images/download-phone.webp" alt="390 piksel genişlikte indirme sayfası: dosya bilgileri ve indirme düğmesi alt alta" width="300"><br>
+  Dar ekranda indirme sayfası
+</p>
 
 ## Yerel Kurulum ve Test
 
@@ -46,8 +67,17 @@ Compose, `./data` dizinini konteynere bağlar. Konteynerdeki `node` kullanıcıs
 ├── lib/                   # Sunucu modülleri
 ├── test/                  # Node.js testleri
 ├── data/                  # Kalıcı şifreleme ve bağlantı meta verisi
-└── public/                # HTML, CSS, JS ve statik görseller
+├── docs/images/           # README ekran görüntüleri
+└── public/                # HTML, CSS, JS, statik görseller (preview.png: bağlantı önizleme görseli)
 ```
+
+## Şifreleme
+
+- Her dosya için rastgele 256 bitlik ayrı bir anahtar üretilir. Dosya 64 KiB'lık parçalara bölünür ve her parça ChaCha20-Poly1305 ile ayrı ayrı şifrelenip doğrulama etiketi alır (dosya biçimi `DF02`, ayrıntı [lib/crypto-stream.js](lib/crypto-stream.js) içinde).
+- Parça sırası, son parça işareti ve dosya başlığı doğrulamaya dahildir; değiştirilen, yeri değiştirilen veya kesilen veri indirme sırasında reddedilir.
+- Depolama hizmetine dosyanın asıl adı gönderilmez; şifreli kopya rastgele bir adla yüklenir.
+- **Uçtan uca şifreleme değildir.** Sunucu dosyanın açık halini yükleme ve indirme sırasında görür. Anahtar, dosya adı, boyutu ve türü `data/<ad>.json` içinde durur; anahtar ayrıca şifrelenmez. `data/` dizinine ve sunucuya erişebilen biri dosyaları çözebilir.
+- Eski biçimle (AES-256-GCM) oluşturulmuş kayıtlar hâlâ indirilebilir. Yeni yüklemeler `DF02` kullanır.
 
 ## Güvenlik ve İşletim
 
