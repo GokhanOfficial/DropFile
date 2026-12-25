@@ -92,6 +92,11 @@ document.addEventListener('DOMContentLoaded', () => {
             .replace(/"/g, '&quot;');
     }
 
+    // Lets a long link wrap after the host, so the path stays readable.
+    function linkHtml(url) {
+        return escapeHtml(url).replace(/(\/[df]\/)/, '<wbr>$1');
+    }
+
     /* ==========================================================================
        DRAG AND DROP HANDLERS
        ========================================================================== */
@@ -478,7 +483,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <i data-lucide="download"></i> Doğrudan İndirme <span class="badge-direct">En Hızlı</span>
                     </label>
                     <div class="input-copy-group">
-                        <input type="text" readonly value="${escapeHtml(r.directUrl)}" />
+                        <div class="link-text">${linkHtml(r.directUrl)}</div>
                         <button type="button" class="btn btn-copy" data-copy="${escapeHtml(r.directUrl)}">
                             <i data-lucide="copy" class="btn-copy-icon"></i> Kopyala
                         </button>
@@ -489,7 +494,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <i data-lucide="eye"></i> Önizleme Sayfası
                     </label>
                     <div class="input-copy-group">
-                        <input type="text" readonly value="${escapeHtml(r.previewUrl)}" />
+                        <div class="link-text">${linkHtml(r.previewUrl)}</div>
                         <button type="button" class="btn btn-copy" data-copy="${escapeHtml(r.previewUrl)}">
                             <i data-lucide="copy" class="btn-copy-icon"></i> Kopyala
                         </button>
@@ -568,22 +573,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 2000);
     }
 
-    // Select the text of an input element as a visual fallback when copy fails.
-    function selectInputText(input) {
-        input.select();
-        input.setSelectionRange(0, 99999);
-    }
-
     function bindCopyButtons() {
         document.querySelectorAll('.btn-copy').forEach(button => {
             button.addEventListener('click', () => {
                 const text = button.getAttribute('data-copy');
                 if (!text) return;
-                const input = button.parentElement.querySelector('input');
+                const link = button.parentElement.querySelector('.link-text');
                 copyText(text)
                     .then(() => showCopiedUI(button))
                     .catch(() => {
-                        if (input) selectInputText(input);
+                        if (link) window.getSelection().selectAllChildren(link);
                         showToast('Kopyalama başarısız oldu. Linki elle seçip kopyalayın.', 'error');
                     });
             });

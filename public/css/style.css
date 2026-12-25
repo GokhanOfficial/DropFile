@@ -72,7 +72,7 @@ body {
 
 /* Ambient Background Glows */
 .bg-glow {
-    position: absolute;
+    position: fixed; /* absolute glows widened and lengthened the page */
     width: 600px;
     height: 600px;
     border-radius: 50%;
@@ -637,6 +637,7 @@ body {
     font-family: var(--font-sans);
     font-size: 0.95rem;
     font-weight: 600;
+    text-decoration: none; /* some buttons are links */
     padding: 12px 24px;
     min-height: 44px; /* iOS touch target */
     border-radius: var(--radius-md);
@@ -842,7 +843,7 @@ body {
     /* minmax(0, 1fr): long file names / URLs must not push the QR column
        out of the card (a plain 1fr track never shrinks below its content). */
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: 28px;
+    gap: 20px;
     align-items: center;
 }
 
@@ -946,16 +947,15 @@ body {
     border-color: var(--color-primary);
 }
 
-.input-copy-group input {
+.input-copy-group .link-text {
     flex: 1;
-    background: transparent;
-    border: none;
-    padding: 12px 16px;
+    align-self: center;
+    padding: 12px;
     color: var(--color-text-main);
-    font-family: var(--font-sans);
-    font-size: 0.9rem;
-    outline: none;
+    font-size: 0.82rem;
     min-width: 0; /* Prevents overflow pushing grid */
+    overflow-wrap: anywhere; /* show the whole link, on several lines if needed */
+    user-select: all;
 }
 
 .btn-copy {
@@ -963,11 +963,16 @@ body {
     white-space: nowrap;
     background: rgba(255, 255, 255, 0.03);
     border-left: 1px solid var(--color-border);
-    padding: 0 16px;
+    padding: 0 12px;
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--color-text-main);
     border-radius: 0;
+}
+
+.btn-copy-icon {
+    width: 16px;
+    height: 16px;
 }
 
 .btn-copy:hover {
@@ -1046,7 +1051,7 @@ body {
     gap: 12px;
     justify-content: center;
     border-left: 1px solid var(--color-border);
-    padding-left: 24px;
+    padding-left: 20px;
     min-width: 0;
 }
 
@@ -1096,7 +1101,7 @@ body {
 
 .app-footer .footer-note {
     font-size: 0.8rem;
-    color: rgba(255, 255, 255, 0.2);
+    color: rgba(255, 255, 255, 0.55);
 }
 
 /* ==========================================================================
@@ -1209,6 +1214,20 @@ body {
     .results-layout {
         grid-template-columns: minmax(0, 1fr);
         gap: 28px;
+    }
+
+    /* Too narrow for link and button side by side. */
+    .input-copy-group {
+        flex-direction: column;
+    }
+
+    .input-copy-group .link-text {
+        align-self: stretch;
+    }
+
+    .btn-copy {
+        border-left: none;
+        border-top: 1px solid var(--color-border);
     }
 
     .qr-section {

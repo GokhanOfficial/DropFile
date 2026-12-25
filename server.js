@@ -325,7 +325,7 @@ function pageShell(title, mainContent) {
 ${mainContent}
         <footer class="app-footer">
             <p>&copy; 2026 DropFile. Tüm hakları saklıdır.</p>
-            <p class="footer-note">Dosyalar saklama süresi sonunda sistemden kalıcı olarak silinir.</p>
+            <p class="footer-note">Süre dolunca bağlantı kapanır ve şifre çözme anahtarı silinir. Depolama hizmetindeki şifreli kopya bir süre daha kalabilir, ama anahtar olmadan okunamaz.</p>
         </footer>
     </main>
     ${ICONS_INIT_SCRIPT}
@@ -373,7 +373,7 @@ function renderNotFoundPage(res, opts = {}) {
 
             <p class="security-note">
                 <i data-lucide="shield-check" class="note-icon"></i>
-                Güvenliğiniz için dosyalar belirli süre sonunda otomatik olarak silinir.
+                Güvenliğiniz için süre sonunda bağlantı kapanır ve şifre çözme anahtarı silinir.
             </p>
         </section>
 `;
@@ -406,7 +406,7 @@ function renderPreviewPage(res, id, record) {
                 </div>
                 <div class="meta-item">
                     <i data-lucide="clock"></i>
-                    <span>${escapeHtml(remainingText)} içinde silinecek</span>
+                    <span>${escapeHtml(remainingText)} daha geçerli</span>
                 </div>
             </div>
 
@@ -1411,7 +1411,7 @@ function createAppServer(options = {}) {
                 iconName: 'timer-off',
                 reasons: [
                     { icon: 'clock', text: 'Seçilen saklama süresi dolmuş' },
-                    { icon: 'trash-2', text: 'Dosya yakında kalıcı olarak silinecek' }
+                    { icon: 'trash-2', text: 'Şifre çözme anahtarı kısa süre içinde silinir' }
                 ]
             });
             return;
