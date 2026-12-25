@@ -21,7 +21,7 @@ Arayüz Türkçedir ve tek (koyu) temalıdır. Görüntülerdeki dosyalar ve ala
 
 | Yükleme sürerken | Paylaşım bağlantıları |
 | --- | --- |
-| ![Üç dosyadan üçüncüsü yükleniyor: ilerleme çubuğu, hız, kalan süre ve iptal düğmesi](docs/images/upload-progress.webp) | ![Yükleme sonucu: doğrudan indirme ve önizleme bağlantıları, kopyalama düğmeleri ve QR kod](docs/images/share-links.webp) |
+| ![Üç dosyadan ikincisi yükleniyor: ilerleme çubuğu, hız, kalan süre ve iptal düğmesi](docs/images/upload-progress.webp) | ![Yükleme sonucu: doğrudan indirme ve önizleme bağlantıları, kopyalama düğmeleri ve QR kod](docs/images/share-links.webp) |
 | Birden çok dosya sırayla yüklenir. | Tek dosyada QR kod da gösterilir. |
 
 | İndirme sayfası | Süresi dolmuş bağlantı |

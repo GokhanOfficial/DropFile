@@ -804,3 +804,15 @@ for (const [file, sha384] of [
         assert.match(headers['cache-control'], /immutable/);
     });
 }
+
+httpTest('pages promise key deletion, not deletion of the stored copy', async ({ upload, request, dataDir }) => {
+    const id = await upload(Buffer.from('payload'));
+    const expiredId = await upload(Buffer.from('payload'));
+    const file = path.join(dataDir, `${expiredId}.json`);
+    await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file)), expiresAt: Date.now() - 1000 }));
+    for (const [url, status] of [['/', 200], ['/f/' + id, 200], ['/f/' + expiredId, 404], ['/f/missing', 404]]) {
+        const html = check(await request(url), status).body.toString();
+        assert.match(html, /şifre çözme anahtarı silinir/, url);
+        assert.doesNotMatch(html, /sistemden kalıcı|yakında kalıcı|otomatik olarak silinir|içinde silinecek/, url);
+    }
+});
